@@ -305,6 +305,45 @@ async def test_confirm_button_sets_confirmed_and_change_button_returns_to_dialog
     assert any("на какой день и время перенести" in (m["body"] or "") for m in change["messages"])
     reminder = await _reminder(_resources, appointment_id)
     assert reminder is not None and reminder.status == "change_requested"
+    # Перенос ведёт бот — звать администратора незачем.
+    assert await _change_requests(_resources) == []
+
+
+async def _change_requests(res: Resources) -> list[str]:
+    """Приёмы, по которым сотрудникам ушло «просит перенести»."""
+    async with res.factory() as session:
+        rows = await session.execute(
+            select(Event.entity_id).where(Event.type == "appointment.change_requested")
+        )
+        return [str(entity_id) for entity_id in rows.scalars()]
+
+
+async def test_change_button_goes_to_staff_when_changes_skill_is_off(
+    admin_client: AsyncClient,
+    client: AsyncClient,
+    ctx: Ctx,
+    _resources: Resources,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Напоминания включены, перенос боту не доверен — «передал администратору»."""
+    await _template(_resources)
+    await _enable(admin_client, client, ctx)
+    resp = await client.put(
+        f"{API}/clinic/assistant/trust",
+        headers=ctx.owner_headers,
+        json={"skills": {"changes": "off"}},
+    )
+    assert resp.status_code == 200, resp.text
+    appointment_id = await _book(client, ctx, phone=LOCAL_PHONE, first_name="Айгуль")
+    await _run(monkeypatch, _resources, _FakeWa())
+
+    change = await _press(admin_client, ctx, f"visit:{appointment_id}:change")
+    bodies = [m["body"] or "" for m in change["messages"]]
+    assert any("передал администратору" in body for body in bodies)
+    assert not any("подберу варианты" in body for body in bodies)
+    reminder = await _reminder(_resources, appointment_id)
+    assert reminder is not None and reminder.status == "change_requested"
+    assert await _change_requests(_resources) == [appointment_id]
 
 
 async def test_unanswered_reminder_closes_without_event(

@@ -48,6 +48,7 @@ PUSH_EVENT_TYPES: frozenset[str] = frozenset(
         "appointment.created",
         "appointment.status_changed",
         "appointment.unconfirmed",
+        "appointment.change_requested",
         "payment.created",
         "digest.morning",
         "digest.evening",
@@ -56,6 +57,7 @@ PUSH_EVENT_TYPES: frozenset[str] = frozenset(
         "ai.urgent",
         "ai.draft_ready",
         "ai.urgent_booking",
+        "recall.book_requested",
         "conversation.waiting",
         "conversation.inbound",
         "debt.created",
@@ -131,6 +133,23 @@ PUSH_TEXTS: dict[str, dict[Lang, dict[str, str]]] = {
             "body": "{patientName} — чалып, келерин тактаңыз",
             "speak": (
                 "{time} убактысындагы кабыл алуу ырасталган жок: {patientName}. Чалып тактаңыз"
+            ),
+        },
+    },
+    # Пациент нажал «Перенести» в напоминании, а перенос бот не ведёт — ему
+    # сказано, что с ним свяжутся.
+    "appointment.change_requested": {
+        Lang.RU: {
+            "title": "Просит перенести приём",
+            "body": "{patientName} — {time}. Свяжитесь и подберите другое время",
+            "speak": "{patientName} просит перенести приём {time}. Свяжитесь с пациентом",
+        },
+        Lang.KG: {
+            "title": "Кабыл алууну жылдырууну суранууда",
+            "body": "{patientName} — {time}. Байланышып, башка убакыт тандаңыз",
+            "speak": (
+                "{patientName} {time} убактысындагы кабыл алууну жылдырууну суранууда. "
+                "Бейтап менен байланышыңыз"
             ),
         },
     },
@@ -232,6 +251,19 @@ PUSH_TEXTS: dict[str, dict[Lang, dict[str, str]]] = {
             "title": "Шашылыш жазылуу",
             "body": "{fromName} — мүмкүн болушунча тезирээк кабыл алууну суранууда",
             "speak": "{fromName} мүмкүн болушунча тезирээк кабыл алууну суранууда",
+        },
+    },
+    # «Записаться» в приглашении на повторный осмотр, а запись бот не ведёт.
+    "recall.book_requested": {
+        Lang.RU: {
+            "title": "Пациент хочет записаться",
+            "body": "{fromName} — ответил(а) на приглашение, подберите время",
+            "speak": "{fromName} хочет записаться на повторный осмотр. Подберите время",
+        },
+        Lang.KG: {
+            "title": "Бейтап жазылгысы келет",
+            "body": "{fromName} — чакырууга жооп берди, убакыт тандаңыз",
+            "speak": "{fromName} кайра текшерүүгө жазылгысы келет. Убакыт тандаңыз",
         },
     },
     "conversation.waiting": {

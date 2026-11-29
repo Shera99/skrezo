@@ -4,8 +4,11 @@
 «Перенести» (шаблон — потому что окно 24 часов давно закрыто). «Приду»
 переводит приём в ``confirmed`` той же механикой кнопки, что и запись:
 детерминированно, мимо модели, штатным use-case правки приёма. «Перенести»
-возвращает пациента в диалог с ботом — перенос он умеет (Ф7·2). Без ответа
-к контрольному сроку напоминание закрывается как ``no_answer``; сотрудникам о
+возвращает пациента в диалог с ботом — перенос он умеет (Ф7·2). Если перенос
+бот не ведёт (ассистент выключен, «Наблюдаю», умение ``changes`` выключено),
+пациенту отвечают «передал администратору», а сотрудникам уходит событие
+``appointment.change_requested``. Без ответа к контрольному сроку
+напоминание закрывается как ``no_answer``; сотрудникам о
 неподтверждённом приёме сообщает отдельный скан расписания за час до начала
 (``UnconfirmedVisitService``) — он от напоминаний не зависит.
 
@@ -42,7 +45,7 @@ from app.core.errors import (
     TooManyRequestsError,
     ValidationAppError,
 )
-from app.modules.ai.domain.skills import effective_level
+from app.modules.ai.domain.skills import bot_answers, effective_level
 from app.modules.ai.domain.texts import booking_text
 from app.modules.appointments.application.services.signals import signal_appointment_updated
 from app.modules.appointments.application.use_cases.update_appointment import (
@@ -53,6 +56,7 @@ from app.modules.appointments.infrastructure.repositories.appointment_repository
 )
 from app.modules.audit.application.services.audit_service import AuditService
 from app.modules.audit.infrastructure.repositories.audit_repository import AuditRepository
+from app.modules.push.application.outbox import emit_event
 from app.modules.schedule.application.services.availability_service import (
     build_availability_service,
 )
@@ -79,6 +83,8 @@ logger = structlog.get_logger(__name__)
 
 #: Префикс payload кнопок напоминания: ``visit:<appointment_id>:confirm|change``.
 VISIT_PREFIX = "visit:"
+#: Событие сотрудникам: пациент просит перенести, а перенос ведёт не бот.
+CHANGE_REQUESTED_EVENT = "appointment.change_requested"
 
 
 def _lang_of(patient: Patient | None, conversation: AiConversation | None) -> str:
@@ -453,7 +459,11 @@ class VisitReminderService:
     # ── Кнопка (инбаунд, мимо модели) ────────────────────────────────────────
 
     async def handle_button(self, conversation: AiConversation, payload: str) -> str:
-        """«Приду» → confirmed, «Перенести» → в диалог; вернуть текст пациенту."""
+        """«Приду» → confirmed, «Перенести» → в диалог; вернуть текст пациенту.
+
+        «Перенести» при боте, который перенос не ведёт, — к администратору
+        (событие ``appointment.change_requested``, одно на просьбу).
+        """
         lang = "ky" if conversation.lang is Lang.KG else "ru"
         try:
             _, raw_id, action = payload.split(":", 2)
@@ -480,16 +490,33 @@ class VisitReminderService:
         if action == "change":
             if appointment.status not in (AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED):
                 return booking_text("visit_gone", lang)
+            # Перенос ведёт бот, только если он ответит пациенту по умению
+            # changes. Иначе (выключен, «Наблюдаю», умение выключено — а
+            # напоминание могло уйти кнопкой «Напомнить сейчас») — честно
+            # «передал администратору» и событие ему: подбирать время некому.
+            by_staff = clinic is None or not bot_answers(
+                clinic.ai_mode, clinic.ai_skills, "changes"
+            )
+            already = reminder is not None and reminder.status == "change_requested"
             if reminder is not None:
                 reminder.status = "change_requested"
                 reminder.answered_at = now
-                # Статус приёма не меняется, события нет — а кабинету важно
-                # увидеть «просит перенести» сразу, не дожидаясь перечитывания.
+                # Статус приёма не меняется — а кабинету важно увидеть «просит
+                # перенести» сразу, не дожидаясь перечитывания.
                 await signal_appointment_updated(
                     self._session, appointment.clinic_id, appointment.id, ["reminder"]
                 )
+            if by_staff and not already:
+                # Повторное нажатие той же просьбы второго пуша не даёт.
+                await emit_event(
+                    self._session,
+                    clinic_id=appointment.clinic_id,
+                    type_=CHANGE_REQUESTED_EVENT,
+                    entity_type="appointment",
+                    entity_id=appointment.id,
+                )
             await self._session.commit()
-            return booking_text("visit_change", lang)
+            return booking_text("visit_change_staff" if by_staff else "visit_change", lang)
 
         if appointment.status is AppointmentStatus.CONFIRMED:
             return booking_text("visit_already", lang).format(when=when)

@@ -5,7 +5,9 @@
 обычный диалог, а при необходимости — администратору). Повторный осмотр:
 последний завершённый визит старше N месяцев и нет будущей записи — шаблон
 с кнопками «Записаться» / «Не сейчас»; «Записаться» возвращает в диалог с
-ботом, который умеет записывать. Всё по умениям матрицы и раз в сутки утром.
+ботом, который умеет записывать; если запись он не ведёт — «передал
+администратору» и событие ``recall.book_requested``. Всё по умениям матрицы
+и раз в сутки утром.
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ from sqlalchemy.orm import aliased
 
 from app.core.config import settings
 from app.modules.ai.application.outbound import OutboundTemplates
-from app.modules.ai.domain.skills import caps_from, effective_level
+from app.modules.ai.domain.skills import bot_answers, caps_from, effective_level
 from app.modules.ai.domain.texts import booking_text
 from app.modules.cash.infrastructure.repositories.cash_repository import CashRepository
+from app.modules.push.application.outbox import emit_event
 from app.modules.push.domain.events import format_som
 from app.shared.db.enums import AppointmentStatus, Lang
 from app.shared.db.models.ai_conversation import AiConversation
@@ -42,6 +45,8 @@ KIND_RECALL = "recall"
 #: Вид напоминания → умение матрицы, которым оно включается.
 _SKILL_OF = {KIND_DEBT: "debts", KIND_RECALL: "recall"}
 _UPCOMING = (AppointmentStatus.SCHEDULED, AppointmentStatus.CONFIRMED)
+#: Событие сотрудникам: пациент хочет записаться, а запись ведёт не бот.
+BOOK_REQUESTED_EVENT = "recall.book_requested"
 
 
 class PatientReminderService:
@@ -143,6 +148,13 @@ class PatientReminderService:
     # ── Кнопки повторного осмотра (инбаунд, мимо модели) ────────────────────
 
     async def handle_button(self, conversation: AiConversation, payload: str) -> str:
+        """«Записаться» → в диалог с ботом, «Не сейчас» → снять вопрос; вернуть текст.
+
+        Запись ведёт бот, только если он ответит пациенту по умению
+        ``booking``. Иначе (ассистент выключен, «Наблюдаю», умение выключено)
+        пациенту — «передал администратору», сотрудникам — событие
+        ``recall.book_requested`` (одно на приглашение).
+        """
         lang = "ky" if conversation.lang is Lang.KG else "ru"
         try:
             _, raw_id, action = payload.split(":", 2)
@@ -167,10 +179,28 @@ class PatientReminderService:
         )
         if reminder is None or not own:
             return booking_text("recall_gone", lang)
+        book = action == "book"
+        by_staff = False
+        if book:
+            clinic = await self._session.get(Clinic, conversation.clinic_id)
+            by_staff = clinic is None or not bot_answers(
+                clinic.ai_mode, clinic.ai_skills, "booking"
+            )
+            if by_staff and reminder.status != "answered":
+                # Повторное нажатие того же приглашения второго пуша не даёт.
+                await emit_event(
+                    self._session,
+                    clinic_id=conversation.clinic_id,
+                    type_=BOOK_REQUESTED_EVENT,
+                    entity_type="conversation",
+                    entity_id=conversation.id,
+                )
         reminder.answered_at = datetime.now(UTC)
-        reminder.status = "answered" if action == "book" else "snoozed"
+        reminder.status = "answered" if book else "snoozed"
         await self._session.commit()
-        return booking_text("recall_book" if action == "book" else "recall_later", lang)
+        if not book:
+            return booking_text("recall_later", lang)
+        return booking_text("recall_book_staff" if by_staff else "recall_book", lang)
 
     # ── Вспомогательное ─────────────────────────────────────────────────────
 

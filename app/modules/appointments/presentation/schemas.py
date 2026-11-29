@@ -66,7 +66,9 @@ class AppointmentReminderOut(CamelModel):
     status: str = Field(
         description=(
             "`sent` — ушло, ждём ответа; `confirmed` — пациент ответил «Приду»; "
-            "`change_requested` — попросил перенести; `no_answer` — не ответил к "
+            "`change_requested` — попросил перенести (если перенос ведёт не бот, "
+            "сотрудникам ушло событие `appointment.change_requested`); "
+            "`no_answer` — не ответил к "
             "контрольному сроку; `failed` — не доставлено"
         ),
         examples=["sent"],

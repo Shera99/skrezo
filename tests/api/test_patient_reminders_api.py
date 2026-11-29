@@ -20,9 +20,11 @@ from sqlalchemy import select
 import app.jobs.tasks.patient_reminders as reminder_tasks
 from app.core.config import settings
 from app.shared.db.enums import AppointmentStatus, AppointmentType, PaymentKind, PaymentMethod
+from app.shared.db.models.ai_conversation import AiConversation
 from app.shared.db.models.ai_message import AiMessage
 from app.shared.db.models.appointment import Appointment
 from app.shared.db.models.cash_payment import CashPayment
+from app.shared.db.models.event import Event
 from app.shared.db.models.patient_reminder import PatientReminder
 from app.shared.db.models.whatsapp_template import WhatsAppTemplate
 from app.shared.whatsapp_cloud import SentMessage
@@ -281,7 +283,52 @@ async def test_recall_invites_after_months_without_upcoming_and_buttons_answer(
     book = await _press(admin_client, ctx, "+996700910510", f"recall:{last_visit}:book")
     assert any("подберу варианты" in (m["body"] or "") for m in book["messages"])
     assert (await _reminders(_resources, "recall"))[0].status == "answered"
+    async with _resources.factory() as session:  # запись ведёт бот — администратора не зовём
+        assert (
+            await session.execute(select(Event.id).where(Event.type == "recall.book_requested"))
+        ).first() is None
     foreign = await _press(admin_client, ctx, "+996700910511", f"recall:{last_visit}:book")
     assert any("Не нашёл это приглашение" in (m["body"] or "") for m in foreign["messages"])
 
     assert "о повторном осмотре: 0" in await _run(monkeypatch, _resources, fake)  # без дублей
+
+
+async def test_recall_book_goes_to_staff_when_booking_is_off(
+    admin_client: AsyncClient,
+    client: AsyncClient,
+    ctx: Ctx,
+    _resources: Resources,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Приглашения включены, запись боту не доверена — «передал администратору».
+
+    Сотрудникам — событие ``recall.book_requested`` о диалоге, одно на
+    приглашение: повторное нажатие второго не даёт.
+    """
+    await _templates(_resources)
+    await _set_mode(admin_client, ctx, "auto")
+    await _skills(client, ctx, recall="auto", booking="off")
+    doctor_id = await own_membership_id(client, ctx.owner_headers)
+    aigul = await _patient(client, ctx, "0700910510", "Айгуль")
+    last_visit = await _completed(_resources, ctx, aigul, doctor_id, days_ago=7 * 30, price=0)
+    assert "о повторном осмотре: 1" in await _run(monkeypatch, _resources, _FakeWa())
+
+    book = await _press(admin_client, ctx, "+996700910510", f"recall:{last_visit}:book")
+    bodies = [m["body"] or "" for m in book["messages"]]
+    assert any("Передал администратору" in body for body in bodies)
+    assert not any("подберу варианты" in body for body in bodies)
+    assert (await _reminders(_resources, "recall"))[0].status == "answered"
+    await _press(admin_client, ctx, "+996700910510", f"recall:{last_visit}:book")
+
+    async with _resources.factory() as session:
+        events = (
+            (await session.execute(select(Event).where(Event.type == "recall.book_requested")))
+            .scalars()
+            .all()
+        )
+        conversation_id = (
+            await session.execute(
+                select(AiConversation.id).where(AiConversation.wa_phone == "+996700910510")
+            )
+        ).scalar_one()
+    assert [(e.entity_type, e.entity_id) for e in events] == [("conversation", conversation_id)]

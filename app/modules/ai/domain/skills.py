@@ -83,6 +83,17 @@ def effective_skills(ai_mode: AiMode, raw: Mapping[str, Any] | None) -> dict[str
     return {skill: effective_level(ai_mode, caps[skill]) for skill in SKILLS}
 
 
+def bot_answers(ai_mode: AiMode, raw: Mapping[str, Any] | None, skill: str) -> bool:
+    """Ответит ли пациенту ассистент по этому умению — сам или черновиком.
+
+    Нет — ассистент выключен, в «Наблюдаю» (ответ только в журнал) или умение
+    выключено. Тогда обещать пациенту «напишите — подберу варианты» нельзя:
+    подбирать некому (29.11.2026 — «Перенести» в напоминании, отправленном
+    кнопкой «Напомнить сейчас» при выключенном ассистенте).
+    """
+    return effective_level(ai_mode, caps_from(raw)[skill]) in ("assisted", "auto")
+
+
 def disabled_tools(effective: Mapping[str, str]) -> frozenset[str]:
     """Какие инструменты убрать из выдачи модели при таких уровнях."""
     disabled: set[str] = set()

@@ -21,6 +21,7 @@ from app.core.config import settings
 from app.core.errors import ConflictError, TooManyRequestsError, ValidationAppError
 from app.main import app
 from app.modules.ai.application.visits import VisitReminderService
+from app.modules.push.application.event_dispatcher import EventDispatcher
 from app.modules.whatsapp.presentation.deps import get_whatsapp_client
 from app.shared.db.enums import AppointmentStatus, Lang
 from app.shared.db.models.ai_conversation import AiConversation
@@ -29,8 +30,11 @@ from app.shared.db.models.appointment_reminder import AppointmentReminder
 from app.shared.db.models.audit_log import AuditLog
 from app.shared.db.models.clinic import Clinic
 from app.shared.db.models.clinic_whatsapp import ClinicWhatsApp
+from app.shared.db.models.event import Event
 from app.shared.db.models.patient import Patient
 from app.shared.db.models.whatsapp_template import WhatsAppTemplate
+from app.shared.push.factory import build_push_transport
+from app.shared.realtime import NoopRealtimeGateway
 from tests.api.conftest import Ctx
 from tests.api.test_visit_reminders_api import (
     LOCAL_PHONE,
@@ -467,3 +471,54 @@ async def test_service_refuses_clinic_without_whatsapp(
         reminders = (await session.execute(select(func.count(AppointmentReminder.id)))).scalar_one()
         patients = (await session.execute(select(func.count(Patient.id)))).scalar_one()
     assert reminders == 0 and patients == 1
+
+
+async def test_change_button_with_assistant_off_goes_to_staff(
+    admin_client: AsyncClient, client: AsyncClient, ctx: Ctx, _resources: Resources, wa: _FakeWa
+) -> None:
+    """Ассистент выключен — «Перенести» не обещает «подберу варианты».
+
+    Переписка 29.11.2026: напоминание ушло кнопкой «Напомнить сейчас» при
+    выключенном ассистенте, пациент нажал «Перенести», получил «напишите день
+    и время — подберу варианты», написал — и не дождался ответа. Теперь
+    пациенту — «передал администратору», сотрудникам — событие
+    ``appointment.change_requested``, одно на просьбу.
+    """
+    await _template(_resources)
+    appointment_id = await _booked(client, ctx, _resources, datetime.now(UTC) + timedelta(hours=24))
+    sent = await _remind(client, ctx, appointment_id)
+    assert sent.status_code == 200, sent.text
+
+    pressed = await _press(admin_client, ctx, f"visit:{appointment_id}:change")
+    bodies = [m["body"] or "" for m in pressed["messages"]]
+    assert any("передал администратору" in body for body in bodies)
+    assert not any("подберу варианты" in body for body in bodies)
+    await _press(admin_client, ctx, f"visit:{appointment_id}:change")  # повтор той же просьбы
+
+    async with _resources.factory() as session:
+        events = (
+            (
+                await session.execute(
+                    select(Event).where(Event.type == "appointment.change_requested")
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert [(e.entity_type, str(e.entity_id)) for e in events] == [("appointment", appointment_id)]
+
+    async with _resources.factory() as session:
+        dispatcher = EventDispatcher(session, build_push_transport(), NoopRealtimeGateway())
+        await dispatcher.dispatch_pending()
+    inbox = await client.get(f"{API}/clinic/inbox", headers=ctx.owner_headers)
+    assert inbox.status_code == 200, inbox.text
+    items = [i for i in inbox.json()["items"] if i["type"] == "appointment.change_requested"]
+    assert len(items) == 1
+    assert items[0]["title"] == "Просит перенести приём"
+    assert items[0]["body"].startswith("Тестова Айгуль — ")
+    assert items[0]["entityId"] == appointment_id
+
+    detail = await client.get(
+        f"{API}/clinic/appointments/{appointment_id}", headers=ctx.owner_headers
+    )
+    assert detail.json()["reminder"]["status"] == "change_requested"

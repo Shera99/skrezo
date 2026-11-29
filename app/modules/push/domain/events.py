@@ -90,6 +90,19 @@ EVENT_CATALOG: dict[str, EventSpec] = {
         ttl_seconds=None,
         ignores_clinic_quiet=True,
     ),
+    # Пациент нажал «Перенести» в напоминании, а перенос бот не ведёт
+    # (ассистент выключен, «Наблюдаю» или умение changes выключено): пациенту
+    # сказано, что с ним свяжутся. Адресаты — как у «не подтверждён»: у
+    # соло-врача связаться больше некому. Срочность — по горизонту до приёма и
+    # на ступень выше, как у переноса: просьба перенести завтрашний приём —
+    # почти перенос. Канал срочный: это призыв связаться с пациентом.
+    "appointment.change_requested": EventSpec(
+        _ALL,
+        None,
+        bump=True,
+        android_channel="appointments-urgent.v1",
+        ttl_seconds=None,
+    ),
     "payment.created": EventSpec(
         frozenset({Audience.MANAGER, Audience.OWNER}),
         Rung.LOW,
@@ -141,6 +154,16 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     # Пациент снова написал в диалог, переданный администратору: первое
     # ai.escalated могли пропустить, а человек ждёт. Через 15 минут без ответа
     # диалог и так вернётся боту — дольше этот пуш не нужен.
+    # Пациент нажал «Записаться» в приглашении на повторный осмотр, а запись
+    # бот не ведёт (умение booking не отвечает): пациенту сказано, что с ним
+    # свяжутся. Приёма ещё нет — событие о диалоге, адресаты как у передачи.
+    # Приглашения уходят утром, в рабочее время: тихие часы соблюдаются.
+    "recall.book_requested": EventSpec(
+        frozenset({Audience.MANAGER, Audience.OWNER}),
+        Rung.NORMAL,
+        android_channel="patients-inbox.v1",
+        ttl_seconds=4 * _HOUR,
+    ),
     "conversation.waiting": EventSpec(
         frozenset({Audience.MANAGER}),
         Rung.NORMAL,
