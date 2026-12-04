@@ -42,8 +42,9 @@ class GetSubscriptionUseCase:
         if subscription is None:
             raise NotFoundError("Подписка клиники не найдена", code="subscription_not_found")
         seats_used, seats_limit = await self._subscriptions.seats(clinic_id)
+        free = await self._subscriptions.is_free_cabinet(clinic_id)
         return ClinicSubscriptionResult(
-            view=build_view(subscription, datetime.now(UTC)),
+            view=build_view(subscription, datetime.now(UTC), free=free),
             seats_used=seats_used,
             seats_limit=seats_limit,
         )

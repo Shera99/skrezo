@@ -7,6 +7,12 @@
 * **режим «только чтение»** — у закрытой подписки (истёкший триал, ожидание
   карты, просрочка, блок, уход клиента) отбираются мутирующие права.
 
+Бесплатный кабинет (соло-врач) — не «вечный триал»: ограничения триала на него
+не действуют, сроков у него нет, режим чтения — только по решению Skrezo (блок,
+уход клиента). Иначе бесплатный кабинет оказался бы урезанной версией, и
+одиночному врачу пришлось бы что-то докупать — а продавать ему мимо App Store
+нельзя.
+
 Истечение триала считается по ``trial_ends_at``, а не по статусу в БД:
 переводом статуса занимается джоба, и завязка на неё означала бы, что упавший
 воркер раздаёт бесплатный доступ. Джоба нужна для честных данных в админке и
@@ -78,17 +84,20 @@ class SubscriptionPolicy:
             data = orjson.loads(cached)
             if data is None:
                 return None
-            # ``get`` вместо ключа: записи, закешированные предыдущей версией,
-            # не знают про конец периода. TTL короткий, так что расхождение
-            # живёт секунды — но падать на нём в момент деплоя незачем.
-            period_end = data.get("current_period_end")
-            return SubscriptionState(
-                status=SubscriptionStatus(data["status"]),
-                trial_ends_at=datetime.fromisoformat(data["trial_ends_at"]),
-                current_period_end=(
-                    datetime.fromisoformat(period_end) if period_end else None
-                ),
-            )
+            # Запись предыдущей версии не знает, бесплатный ли кабинет. Считать
+            # её платной нельзя: соло-врач с истёкшим триалом на секунды
+            # деплоя попал бы в режим чтения. Такую запись перечитываем из БД.
+            if "free" in data:
+                # ``get`` вместо ключа: записи, закешированные предыдущей версией,
+                # не знают про конец периода. TTL короткий, так что расхождение
+                # живёт секунды — но падать на нём в момент деплоя незачем.
+                period_end = data.get("current_period_end")
+                return SubscriptionState(
+                    status=SubscriptionStatus(data["status"]),
+                    trial_ends_at=datetime.fromisoformat(data["trial_ends_at"]),
+                    current_period_end=(datetime.fromisoformat(period_end) if period_end else None),
+                    free=bool(data["free"]),
+                )
 
         state = await self._repo.subscription_state(clinic_id)
         payload = (
@@ -102,6 +111,7 @@ class SubscriptionPolicy:
                     if state.current_period_end is not None
                     else None
                 ),
+                "free": state.free,
             }
         )
         await self._redis.set(key, orjson.dumps(payload), ex=_CLINIC_TTL)
@@ -127,6 +137,7 @@ class SubscriptionPolicy:
             datetime.now(UTC),
             trial_ends_at=state.trial_ends_at,
             current_period_end=state.current_period_end,
+            free=state.free,
         )
 
     async def deny_reason(
@@ -149,6 +160,7 @@ class SubscriptionPolicy:
             datetime.now(UTC),
             trial_ends_at=state.trial_ends_at,
             current_period_end=state.current_period_end,
+            free=state.free,
         )
         if access is ClinicAccess.READ_ONLY:
             return (
@@ -156,8 +168,10 @@ class SubscriptionPolicy:
                 if permission_key in WRITE_PERMISSION_KEYS
                 else None
             )
-        if state.status is SubscriptionStatus.TRIAL and permission_key not in (
-            await self.trial_keys()
+        if (
+            not state.free
+            and state.status is SubscriptionStatus.TRIAL
+            and permission_key not in (await self.trial_keys())
         ):
             return DenyReason.TRIAL_RESTRICTED
         return None
@@ -186,10 +200,11 @@ class SubscriptionPolicy:
             datetime.now(UTC),
             trial_ends_at=state.trial_ends_at,
             current_period_end=state.current_period_end,
+            free=state.free,
         )
         if access is ClinicAccess.READ_ONLY:
             return [p for p in permissions if p not in WRITE_PERMISSION_KEYS]
-        if state.status is SubscriptionStatus.TRIAL:
+        if not state.free and state.status is SubscriptionStatus.TRIAL:
             trial = await self.trial_keys()
             return [p for p in permissions if p in trial]
         return permissions

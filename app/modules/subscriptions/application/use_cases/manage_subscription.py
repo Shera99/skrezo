@@ -37,6 +37,10 @@ class ManageSubscriptionUseCase:
         self._subscriptions = subscriptions
         self._policy = policy
 
+    async def is_free_cabinet(self, clinic_id: uuid.UUID) -> bool:
+        """Бесплатный ли кабинет у клиники — для ответа админке после операции."""
+        return await self._subscriptions.is_free_cabinet(clinic_id)
+
     async def activate(
         self,
         clinic_id: uuid.UUID,

@@ -63,4 +63,6 @@ async def block_subscription(
         entity_id=clinic_id,
         payload={"reason": body.reason} if body.reason else None,
     )
-    return AdminSubscriptionResponse.from_subscription(subscription)
+    return AdminSubscriptionResponse.from_subscription(
+        subscription, free=await use_case.is_free_cabinet(clinic_id)
+    )

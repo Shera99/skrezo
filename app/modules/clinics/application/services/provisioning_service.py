@@ -1,8 +1,9 @@
 """Провижининг: атомарное создание клиники и всего сопутствующего.
 
 Один транзакционный сценарий: клиника → клонирование ролей → аккаунт-владелец
-→ членство(owner) → подписка(trial). Используется ручным созданием из админки
-Skrezo (клиники заводит только команда) и самостоятельной регистрацией соло-врача.
+→ членство(owner) → подписка (клиника — trial, соло — бесплатный кабинет).
+Используется ручным созданием из админки Skrezo (клиники заводит только
+команда) и самостоятельной регистрацией соло-врача.
 Дедуп телефона по аккаунтам.
 
 Если передана заявка из очереди (``application_id``), она берётся под блокировку
@@ -126,7 +127,8 @@ class ProvisioningService:
             role_id=owner_role_id,
             specialization_id=command.specialization_id,
         )
-        subscription = await self._subscriptions.create_trial(clinic.id)
+        # Соло — бесплатный кабинет без триала, клиника — обычный триал.
+        subscription = await self._subscriptions.create_for_clinic(clinic.id, command.type)
         application_status_before: ClinicApplicationStatus | None = None
         if command.application_id is not None:
             application_status_before = await self._applications.mark_converted(

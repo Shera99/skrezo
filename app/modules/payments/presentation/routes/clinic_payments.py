@@ -37,11 +37,21 @@ _START_ERRORS: dict[int | str, dict[str, Any]] = {
             "Онлайн-оплата не подключена, тариф не настроен или подписку открывает только "
             "Skrezo: ручной блок (`subscription_blocked`) и уход клиента "
             "(`subscription_cancelled`) оплатой подписки не снимаются. Пополнение баланса "
-            "при этом доступно — деньги лягут на баланс"
+            "при этом доступно — деньги лягут на баланс. Бесплатный кабинет частного "
+            "врача (`free_cabinet`) не платит вовсе: ни цены, ни оплаты, ни пополнения"
         ),
         "content": {
             "application/json": {
                 "examples": {
+                    "free_cabinet": {
+                        "summary": "Бесплатный кабинет частного врача",
+                        "value": {
+                            "error": "free_cabinet",
+                            "message": (
+                                "Кабинет частного врача бесплатный — оплачивать ничего не нужно"
+                            ),
+                        },
+                    },
                     "payments_not_configured": {
                         "summary": "Онлайн-оплата не подключена",
                         "value": {
@@ -93,9 +103,10 @@ async def subscription_price(
     context: ClientContext = Depends(require_permission("billing.view")),
     use_case: StartSubscriptionPaymentUseCase = Depends(get_start_payment_use_case),
 ) -> PriceQuoteOut:
-    """Соло — фиксированная цена, клиника — пакет по числу мест (лимит по тарифу
-    или занятые места, если он не задан). `available=false` — реквизиты провайдера
-    ещё не заданы, оплата пока по счёту через Skrezo."""
+    """Клиника — пакет по числу мест (лимит по тарифу или занятые места, если он
+    не задан). `available=false` — реквизиты провайдера ещё не заданы, оплата пока
+    по счёту через Skrezo. Бесплатный кабинет частного врача цены не имеет —
+    409 `free_cabinet`."""
     quote = await use_case.quote(_clinic(context), months)
     return PriceQuoteOut(
         monthly_tiyin=quote.monthly_tiyin,

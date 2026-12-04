@@ -4,6 +4,9 @@
 периода считает политика подписки по датам — упавший воркер не должен раздавать
 бесплатный доступ. Задачи приводят статус в БД в соответствие с реальностью
 (чтобы админка, дашборд и отчёты не врали) и предупреждают людей.
+
+Бесплатный кабинет соло-врача ни одна из задач сроков и оплаты не трогает;
+``sync_free_cabinets`` сводит его подписку с типом клиники после ручного перевода.
 """
 
 from __future__ import annotations
@@ -13,6 +16,10 @@ from typing import Any
 from app.core.config import settings
 from app.core.db import session_factory
 from app.jobs.tasks.context import attempt, notifier
+from app.modules.access.application.services.subscription_policy import SubscriptionPolicy
+from app.modules.access.infrastructure.repositories.subscription_policy_repository import (
+    SubscriptionPolicyRepository,
+)
 from app.modules.clients.application.services.team_card_service import ClientTeamCardService
 from app.modules.clients.infrastructure.repositories.client_card_repository import (
     ClientCardRepository,
@@ -22,6 +29,9 @@ from app.modules.subscriptions.application.use_cases.expire_paid_periods import 
     ExpirePaidPeriodsUseCase,
 )
 from app.modules.subscriptions.application.use_cases.expire_trials import ExpireTrialsUseCase
+from app.modules.subscriptions.application.use_cases.sync_free_cabinets import (
+    SyncFreeCabinetsUseCase,
+)
 from app.modules.subscriptions.application.use_cases.warn_period_ending import (
     WarnPeriodEndingUseCase,
 )
@@ -31,6 +41,31 @@ from app.modules.subscriptions.application.use_cases.warn_trial_ending import (
 from app.modules.subscriptions.infrastructure.repositories.subscription_repository import (
     SubscriptionRepository,
 )
+
+
+async def sync_free_cabinets(ctx: dict[str, Any]) -> str:
+    """Свести подписки с бесплатным кабинетом соло-врача после смены типа клиники.
+
+    Идёт раньше ``expire_trials``: бывший соло, переведённый в клинику, сначала
+    получает свой триал, а уже потом попадает под проверку сроков.
+    """
+    async with JobRunRecorder("sync_free_cabinets", attempt(ctx)) as run:
+        async with session_factory() as session:
+            redis = ctx.get("redis")
+            policy = (
+                SubscriptionPolicy(SubscriptionPolicyRepository(session), redis)
+                if redis is not None
+                else None
+            )
+            result = await SyncFreeCabinetsUseCase(
+                session, SubscriptionRepository(session), policy
+            ).execute()
+        summary = (
+            f"бесплатных кабинетов: {len(result.made_free)}, "
+            f"триалов после перевода в клинику: {len(result.trials_started)}"
+        )
+        run.note(summary)
+        return summary
 
 
 async def expire_trials(ctx: dict[str, Any]) -> int:

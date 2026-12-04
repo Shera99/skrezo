@@ -81,4 +81,6 @@ async def activate_subscription(
         entity_id=clinic_id,
         payload={"paidUntil": body.paid_until.isoformat()},
     )
-    return AdminSubscriptionResponse.from_subscription(subscription)
+    return AdminSubscriptionResponse.from_subscription(
+        subscription, free=await use_case.is_free_cabinet(clinic_id)
+    )

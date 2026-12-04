@@ -28,6 +28,7 @@ from app.modules.payments.application.services.pricing import SubscriptionPricin
 from app.modules.subscriptions.application.use_cases.manage_subscription import (
     ManageSubscriptionUseCase,
 )
+from app.modules.subscriptions.domain.access import FREE_CLINIC_TYPES
 from app.modules.subscriptions.domain.messages import balance_low_text, team_balance_low_text
 from app.shared.cabinet_links import pay_url
 from app.shared.db.enums import SubscriptionStatus
@@ -84,6 +85,10 @@ class AutopaySubscriptionsUseCase:
                 .join(Clinic, Clinic.id == Subscription.clinic_id)
                 .where(
                     Subscription.status.in_(_RENEWABLE),
+                    # Бесплатный кабинет не продлевается и не получает «не хватает
+                    # на балансе»: его ``active`` без срока иначе выглядел бы как
+                    # «пора продлевать» каждую ночь.
+                    Clinic.type.not_in(FREE_CLINIC_TYPES),
                     # Триал — только с деньгами на балансе: без них списывать
                     # нечего, а о конце триала предупреждает своё задание.
                     or_(

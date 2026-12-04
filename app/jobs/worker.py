@@ -62,6 +62,7 @@ from app.jobs.tasks.patient_reminders import send_patient_reminders
 from app.jobs.tasks.subscriptions import (
     expire_paid_periods,
     expire_trials,
+    sync_free_cabinets,
     warn_period_ending,
     warn_trial_ending,
 )
@@ -121,6 +122,7 @@ class WorkerSettings:
             max_tries=2,
             timeout=settings.ai_regression_job_timeout,
         ),
+        sync_free_cabinets,
         expire_trials,
         expire_paid_periods,
         warn_trial_ending,
@@ -131,6 +133,9 @@ class WorkerSettings:
         # Раз в час, а не раз в сутки: срок кончается в конкретный момент, и сутки
         # расхождения статуса заметны и клиенту, и в дашборде. Минуты разные, чтобы
         # две задачи не начинали разом одну и ту же таблицу.
+        # Сверка бесплатных кабинетов — раньше сроков: бывший соло, переведённый
+        # в клинику, сначала получает свой триал и только потом проверяется.
+        cron(sync_free_cabinets, minute=3),
         cron(expire_trials, minute=5),
         cron(expire_paid_periods, minute=10),
         # Автопродление подписок с баланса клиники — ДО предупреждений (03:12 UTC =

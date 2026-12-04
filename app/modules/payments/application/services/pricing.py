@@ -2,6 +2,9 @@
 
 Спецплан Skrezo (``clinic_custom_plan``), если он есть, заменяет пакеты целиком:
 цена и места — из него, и это видят оплата, списание с баланса и автопродление.
+
+Бесплатный кабинет соло-врача цены не имеет: карточка тарифа — с нулём, а цена
+для оплаты — 409 ``free_cabinet`` (см. :func:`ensure_paid_cabinet`).
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, NotFoundError, ValidationAppError
 from app.modules.payments.domain.periods import MAX_MONTHS, MIN_MONTHS
 from app.modules.payments.infrastructure.repositories.plan_repository import PlanRepository
+from app.modules.subscriptions.domain.access import is_free_cabinet
 from app.modules.subscriptions.infrastructure.repositories.subscription_repository import (
     SubscriptionRepository,
 )
@@ -57,11 +61,28 @@ class TariffCard:
     over_price_tiyin: int | None
     #: Мест, по которым считается цена; у соло — ``None``.
     seats: int | None
+    #: Цена в месяц; у бесплатного кабинета — 0.
     monthly_tiyin: int
     #: Пакет, в который попадает клиника; ``None`` — соло или мест больше пакетов.
     current_package: str | None
     #: Спецплан Skrezo: заполнен — цена и места из него, пакеты только для справки.
     custom_plan: CustomPlanTerms | None = None
+    #: Бесплатный кабинет (соло-врач): цены нет, оплата не принимается.
+    free: bool = False
+
+
+def ensure_paid_cabinet(clinic_type: ClinicType) -> None:
+    """409 ``free_cabinet``, если кабинет бесплатный (соло-врач): платить нечего.
+
+    Проверяется до создания платежа и до любого списания с баланса: одиночному
+    врачу мимо App Store ничего не продаём (Apple, правило 3.1.3(c)), и отказ
+    должен прийти раньше, чем человек увидит страницу оплаты.
+    """
+    if is_free_cabinet(clinic_type):
+        raise ConflictError(
+            "Кабинет частного врача бесплатный — оплачивать ничего не нужно",
+            code="free_cabinet",
+        )
 
 
 class SubscriptionPricing:
@@ -71,13 +92,20 @@ class SubscriptionPricing:
         self._subscriptions = SubscriptionRepository(session)
 
     async def quote(self, clinic_id: uuid.UUID, months: int) -> PriceQuote:
-        """Соло — фикс, клиника — пакет по местам (лимит по тарифу либо занятые)."""
+        """Клиника — пакет по местам (лимит по тарифу либо занятые).
+
+        Бесплатный кабинет — 409 ``free_cabinet``: цены нет, и любое списание
+        или страница оплаты начинаются отсюда, так что закрыть их здесь —
+        значит закрыть все разом.
+        """
         if not MIN_MONTHS <= months <= MAX_MONTHS:
             raise ValidationAppError(
                 f"Оплатить можно от {MIN_MONTHS} до {MAX_MONTHS} месяцев",
                 code="months_out_of_range",
             )
         card = await self.card(clinic_id)
+        if card.free:
+            ensure_paid_cabinet(card.clinic_type)
         return PriceQuote(monthly_tiyin=card.monthly_tiyin, months=months, seats=card.seats)
 
     async def card(self, clinic_id: uuid.UUID) -> TariffCard:
@@ -90,6 +118,18 @@ class SubscriptionPricing:
         clinic = await self._session.get(Clinic, clinic_id)
         if clinic is None:
             raise NotFoundError("Клиника не найдена", code="clinic_not_found")
+        if is_free_cabinet(clinic.type):
+            # Тариф соло для бесплатного кабинета не нужен: цены нет вовсе, и
+            # незаведённый тариф не должен давать 409 на экране «Подписка».
+            return TariffCard(
+                clinic_type=clinic.type,
+                packages=[],
+                over_price_tiyin=None,
+                seats=None,
+                monthly_tiyin=0,
+                current_package=None,
+                free=True,
+            )
         version = await self._tariffs.get_current(clinic.type)
         custom = await PlanRepository(self._session).custom_plan(clinic_id)
         if custom is not None:

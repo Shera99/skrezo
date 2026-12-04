@@ -42,8 +42,9 @@ async def test_create_solo_and_list(admin_client: AsyncClient) -> None:
     assert page["totalCount"] == 1
     item = page["list"][0]
     assert item["tariffName"] == "Соло"
-    assert item["subscriptionStatus"] == "trial"
-    assert item["trialDay"] == 1
+    # Кабинет соло-врача бесплатный: триала нет, подписка сразу active.
+    assert item["subscriptionStatus"] == "active"
+    assert item["trialDay"] is None
 
 
 async def test_phone_check_and_dedup(admin_client: AsyncClient) -> None:
@@ -71,7 +72,9 @@ async def test_status_counts(admin_client: AsyncClient) -> None:
     )
     resp = await admin_client.get(f"{API}/admin/clients/status-counts")
     assert resp.status_code == 200
-    assert resp.json()["trial"] == 1
+    # Соло — бесплатный кабинет: считается активным, а не триалом.
+    assert resp.json()["active"] == 1
+    assert resp.json()["trial"] == 0
     assert resp.json()["cancelled"] == 0
 
 

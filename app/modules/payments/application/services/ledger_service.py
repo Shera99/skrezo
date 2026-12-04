@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.errors import ConflictError, PaymentRequiredError
-from app.modules.payments.application.services.pricing import PriceQuote, SubscriptionPricing
+from app.modules.payments.application.services.pricing import (
+    PriceQuote,
+    SubscriptionPricing,
+    ensure_paid_cabinet,
+)
 from app.modules.payments.domain.ledger import (
     KIND_CREDIT,
     KIND_DEBIT,
@@ -27,10 +31,11 @@ from app.modules.payments.domain.ledger import (
     InsufficientFundsError,
     next_balance,
 )
-from app.modules.payments.domain.periods import CLOSED_BY_SKREZO, next_period, paid_through
+from app.modules.payments.domain.periods import next_period, paid_through
 from app.modules.subscriptions.application.use_cases.manage_subscription import (
     ManageSubscriptionUseCase,
 )
+from app.modules.subscriptions.domain.access import CLOSED_BY_SKREZO, is_free_cabinet
 from app.modules.subscriptions.infrastructure.repositories.subscription_repository import (
     SubscriptionRepository,
 )
@@ -244,6 +249,11 @@ class LedgerService:
         )
         start, end = next_period(now, current_end, months)
         clinic = await self._session.get(Clinic, clinic_id)
+        if clinic is not None:
+            # Последний рубеж под блокировкой кошелька: цена бесплатному кабинету
+            # и так не считается, но списание не должно зависеть от того, кто и
+            # в каком порядке позвал этот метод.
+            ensure_paid_cabinet(clinic.type)
         try:
             entry = await self.post(
                 clinic_id,
@@ -288,6 +298,12 @@ class LedgerService:
         snapshot = await self.wallet(clinic_id)
         if not snapshot.autopay_enabled or snapshot.balance_tiyin <= 0:
             return None  # быстрый отсев без блокировки
+        clinic = await self._session.get(Clinic, clinic_id)
+        if clinic is not None and is_free_cabinet(clinic.type):
+            # Бесплатный кабинет не продлевается — платить не за что. Деньги,
+            # оставшиеся на балансе с платных времён, лежат там; вернуть их может
+            # Skrezo. Тишина, а не 409: зовут и из колбэка пополнения.
+            return None
         quote = await SubscriptionPricing(self._session).quote(clinic_id, 1)
         wallet, subscription = await self._lock_for_charge(clinic_id)
         if (

@@ -17,16 +17,25 @@ from tests.conftest import API, Resources
 
 
 async def test_dashboard_summary_shape_and_counts(admin_client: AsyncClient) -> None:
-    await admin_client.post(
+    # Клиника, а не соло: у соло-врача кабинет бесплатный и триала нет вовсе.
+    created = await admin_client.post(
         f"{API}/admin/clients",
-        json={"type": "solo", "adminFullName": "Метрика", "adminPhone": "0700700001"},
+        json={
+            "type": "clinic",
+            "adminFullName": "Метрика",
+            "adminPhone": "0700700001",
+            "name": "Клиника Метрика",
+            "businessPhone": "0700000000",
+            "seats": 3,
+        },
     )
+    assert created.status_code == 201, created.text
     resp = await admin_client.get(f"{API}/admin/dashboard/summary?from=2026-07-01&to=2026-07-11")
     assert resp.status_code == 200
     body = resp.json()
-    # Реальные метрики: один триал-соло → active/trial посчитаны.
+    # Реальные метрики: одна клиника на триале → active/trial посчитаны.
     assert body["active"]["total"] == 1
-    assert body["active"]["solo"] == 1
+    assert body["active"]["clinic"] == 1
     assert body["trial"]["total"] == 1
     assert body["trial"]["noCard"] == 1
     # Биллинг-зависимые блоки — нули.

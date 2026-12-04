@@ -466,7 +466,7 @@ erDiagram
 |---|---|---|
 | `lang_enum` | `kg`, `kz`, `ru`, `en` | account/clinic/переводы |
 | `clinic_type` | `solo`, `clinic` | clinic, tariff_version |
-| `subscription_status` | `trial`, `trial_expired`, `awaiting_card`, `active`, `past_due`, `blocked`, `cancelled` | subscription(_event) |
+| `subscription_status` | `trial`, `trial_expired`, `awaiting_card`, `active`, `past_due`, `blocked`, `cancelled` | subscription(_event); у соло (бесплатный кабинет) — только `active`, `blocked`, `cancelled`; переходы — `subscription_event.reason` `solo_free` / `solo_to_clinic` (0077) |
 | `tooth_status` | `healthy`, `caries`, `filling`, `crown`, `implant`, `missing`, `broken`, `root`, `under_treatment` | patient_tooth |
 | `appointment_type` | `consultation`, `treatment`, `operation`, `cleaning`, `xray` | appointment |
 | `appointment_status` | `draft`, `scheduled`, `confirmed`, `arrived`, `in_progress`, `completed`, `cancelled`, `no_show` | appointment |

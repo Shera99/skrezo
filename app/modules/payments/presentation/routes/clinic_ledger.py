@@ -46,13 +46,30 @@ _PAY_ERRORS: dict[int | str, dict[str, Any]] = {
         "description": (
             "Тариф не настроен или подписку открывает только Skrezo: ручной блок "
             "(`subscription_blocked`) и уход клиента (`subscription_cancelled`) деньгами "
-            "с баланса не снимаются"
+            "с баланса не снимаются. Бесплатный кабинет частного врача (`free_cabinet`) "
+            "с баланса не платит"
         ),
         "content": {
             "application/json": {
-                "example": {
-                    "error": "subscription_blocked",
-                    "message": "Подписка заблокирована Skrezo — оплата её не откроет, напишите нам",
+                "examples": {
+                    "subscription_blocked": {
+                        "summary": "Подписка заблокирована Skrezo",
+                        "value": {
+                            "error": "subscription_blocked",
+                            "message": (
+                                "Подписка заблокирована Skrezo — оплата её не откроет, напишите нам"
+                            ),
+                        },
+                    },
+                    "free_cabinet": {
+                        "summary": "Бесплатный кабинет частного врача",
+                        "value": {
+                            "error": "free_cabinet",
+                            "message": (
+                                "Кабинет частного врача бесплатный — оплачивать ничего не нужно"
+                            ),
+                        },
+                    },
                 }
             }
         },

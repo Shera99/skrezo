@@ -17,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import ConflictError, UpstreamError, ValidationAppError
 from app.modules.payments.application.services.ledger_service import ensure_renewable
-from app.modules.payments.application.services.pricing import PriceQuote, SubscriptionPricing
+from app.modules.payments.application.services.pricing import (
+    PriceQuote,
+    SubscriptionPricing,
+    ensure_paid_cabinet,
+)
 from app.modules.payments.domain.checkout import (
     METHOD_AUTO,
     METHOD_BUTTON,
@@ -88,15 +92,20 @@ class StartSubscriptionPaymentUseCase:
         Возврат — на ``{CABINET_URL}/pay?payment=<id>``: этот путь всегда
         открывается в браузере, где человек и платил, и показывает итог.
         """
+        clinic = await self._session.get(Clinic, clinic_id)
+        if clinic is None:
+            raise ConflictError("Клиника не найдена", code="clinic_not_found")
+        # Бесплатный кабинет не платит ни за подписку, ни пополнением: деньги на
+        # балансе, которые не на что тратить, — та же продажа мимо App Store.
+        # Проверка раньше «оплата не подключена»: соло-врачу ответ один и тот же,
+        # подключён провайдер или нет.
+        ensure_paid_cabinet(clinic.type)
         if not self.available:
             raise ConflictError(
                 "Онлайн-оплата пока не подключена — напишите в Skrezo",
                 code="payments_not_configured",
             )
         assert self._provider is not None
-        clinic = await self._session.get(Clinic, clinic_id)
-        if clinic is None:
-            raise ConflictError("Клиника не найдена", code="clinic_not_found")
         if months is not None:
             # Ручной блок и уход клиента оплатой не снимаются — 409 до создания
             # платежа, чтобы клиника не заплатила за то, чего не получит.

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from app.modules.clients.domain.models import ClientCard
+from app.modules.subscriptions.domain.access import is_free_cabinet
 from app.shared.db.enums import ClinicType
 from app.shared.notifications.channels import ChatButton
 from app.shared.notifications.team_format import (
@@ -68,11 +69,18 @@ def _activity(card: ClientCard) -> str:
 
 
 def client_registered_text(card: ClientCard) -> str:
-    """Карточка самостоятельной регистрации (соло-врач по OTP) с пробным периодом."""
+    """Карточка самостоятельной регистрации (соло-врач по OTP).
+
+    У соло-врача — пометка «бесплатный кабинет», у клиники — до какого числа триал.
+    """
     title = "соло-врач" if card.type is ClinicType.SOLO else "клиника"
     lines = [f"🆕 <b>Новая регистрация: {title}</b>", "", *_who(card), *_contacts(card)]
     lines.append("✅ Телефон подтверждён кодом")
-    if card.trial_ends_at is not None:
+    if is_free_cabinet(card.type):
+        # Соло-врач не платит вовсе: «пробный период до …» звал бы команду
+        # продавать то, что одиночному врачу продавать нельзя (App Store).
+        lines.extend(["", "🎁 <b>Бесплатный кабинет частного врача</b> — без срока и оплаты"])
+    elif card.trial_ends_at is not None:
         lines.extend(["", f"🎁 <b>Пробный период:</b> до {team_date(card.trial_ends_at)}"])
     lines.extend(
         [

@@ -815,15 +815,29 @@ def test_card_without_owner_has_no_buttons_and_says_so() -> None:
     assert card_buttons(card) == ()
 
 
-def test_registered_card_shows_trial_end() -> None:
-    """Карточка регистрации: кто пришёл и до какого числа у него триал."""
+def test_registered_card_shows_free_cabinet_for_solo() -> None:
+    """Карточка регистрации соло: кто пришёл и что кабинет бесплатный — без срока.
+
+    «Пробный период до …» у соло звал бы команду продавать то, что одиночному
+    врачу продавать нельзя (App Store, правило 3.1.3(c)).
+    """
     text = _plain(client_registered_text(_card(type=ClinicType.SOLO, name="Иван Иванов")))
 
     assert "Новая регистрация: соло-врач" in text
     assert "Соло-врач: Иван Иванов" in text
     assert "Телефон подтверждён кодом" in text
-    assert "Пробный период: до 11.10.2026" in text
+    assert "Бесплатный кабинет частного врача" in text
+    assert "Пробный период" not in text
     assert "#регистрация #соло" in text
+
+
+def test_registered_card_shows_trial_end_for_clinic() -> None:
+    """Карточка регистрации клиники: до какого числа у неё триал."""
+    text = _plain(client_registered_text(_card()))
+
+    assert "Новая регистрация: клиника" in text
+    assert "Пробный период: до 11.10.2026" in text
+    assert "Бесплатный кабинет" not in text
 
 
 async def test_solo_registration_sends_card_to_team_chat(
@@ -859,6 +873,7 @@ async def test_solo_registration_sends_card_to_team_chat(
     assert "Соло-врач: Соло Регистрации" in plain
     assert f"Специализация: {spec['name']}" in plain
     assert f"Адрес: {city['name']}" in plain
-    assert "Пробный период: до" in plain
+    assert "Бесплатный кабинет частного врача" in plain
+    assert "Пробный период" not in plain
     assert chat.html == [True]
     assert chat.buttons[0][0][1].startswith("https://wa.me/99670094")

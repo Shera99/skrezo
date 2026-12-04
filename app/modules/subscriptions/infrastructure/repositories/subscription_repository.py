@@ -7,9 +7,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Row, func, select, update
+from sqlalchemy import ColumnElement, Row, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.subscriptions.domain.access import FREE_CLINIC_TYPES, is_free_cabinet
 from app.modules.subscriptions.domain.models import SubscriptionContact
 from app.shared.db.enums import SubscriptionStatus
 from app.shared.db.models.account import Account
@@ -18,6 +19,33 @@ from app.shared.db.models.membership import Membership
 from app.shared.db.models.role import Role
 from app.shared.db.models.subscription import Subscription
 from app.shared.db.models.subscription_event import SubscriptionEvent
+
+#: Причина события, которым подписка становится бесплатным кабинетом. По ней же
+#: сверка узнаёт подписку, которую с тех пор никто не оплачивал и не открывал.
+FREE_CABINET_REASON = "solo_free"
+#: Причина события «бывший бесплатный кабинет получил обычный триал клиники».
+FREE_CABINET_ENDED_REASON = "solo_to_clinic"
+
+#: Статусы, которые ставит сама система по срокам и оплате. У бесплатного
+#: кабинета их быть не должно — сверка переводит его из них в ``active``.
+_BILLING_STATUSES = (
+    SubscriptionStatus.TRIAL,
+    SubscriptionStatus.TRIAL_EXPIRED,
+    SubscriptionStatus.AWAITING_CARD,
+    SubscriptionStatus.PAST_DUE,
+)
+
+
+def _paid_clinic() -> ColumnElement[bool]:
+    """Условие «подписка платной клиники».
+
+    Джобы сроков и оплаты бесплатный кабинет не трогают: без этого условия соло-
+    врач с давно кончившимся триалом получил бы ``trial_expired``, карточку
+    «конец триала» в канал команды и сообщение «оплатите».
+    """
+    return Subscription.clinic_id.in_(
+        select(Clinic.id).where(Clinic.type.not_in(FREE_CLINIC_TYPES))
+    )
 
 
 class SubscriptionRepository:
@@ -35,6 +63,13 @@ class SubscriptionRepository:
         if fresh:
             stmt = stmt.execution_options(populate_existing=True)
         return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def is_free_cabinet(self, clinic_id: uuid.UUID) -> bool:
+        """Бесплатный ли кабинет у клиники (по её типу; клиники нет — ``False``)."""
+        clinic_type = (
+            await self._session.execute(select(Clinic.type).where(Clinic.id == clinic_id))
+        ).scalar_one_or_none()
+        return clinic_type is not None and is_free_cabinet(clinic_type)
 
     async def seats(self, clinic_id: uuid.UUID) -> tuple[int, int | None]:
         """(занято мест, лимит по тарифу). Лимит ``None`` — соло, мест не считаем.
@@ -94,6 +129,7 @@ class SubscriptionRepository:
                 .where(
                     Subscription.status == SubscriptionStatus.TRIAL,
                     Subscription.trial_ends_at <= now,
+                    _paid_clinic(),
                 )
                 .values(status=SubscriptionStatus.TRIAL_EXPIRED)
                 .returning(
@@ -124,6 +160,7 @@ class SubscriptionRepository:
                     Subscription.status == SubscriptionStatus.ACTIVE,
                     Subscription.current_period_end.is_not(None),
                     Subscription.current_period_end <= now,
+                    _paid_clinic(),
                 )
                 .values(status=SubscriptionStatus.PAST_DUE)
                 .returning(
@@ -168,6 +205,82 @@ class SubscriptionRepository:
         await self._session.flush()
         return subscription
 
+    async def claim_free_cabinets_to_normalize(self) -> list[Subscription]:
+        """Бесплатные кабинеты, застрявшие в статусах сроков и оплаты (под блокировкой).
+
+        Такие появляются, если менеджер перевёл клинику в соло или если соло-врач
+        заведён старым кодом в окно деплоя. Доступ они не теряют и так — политика
+        смотрит на тип клиники, — но админка, дашборд и ответ подписки не должны
+        показывать «триал кончился» тому, кто ничего не должен.
+
+        ``SKIP LOCKED``: второй прогон (ретрай, второй воркер) не ждёт первый и
+        не пишет событие перехода дважды.
+        """
+        stmt = (
+            select(Subscription)
+            .join(Clinic, Clinic.id == Subscription.clinic_id)
+            .where(
+                Clinic.type.in_(FREE_CLINIC_TYPES),
+                Subscription.status.in_(_BILLING_STATUSES),
+            )
+            .with_for_update(of=Subscription, skip_locked=True)
+        )
+        return list((await self._session.execute(stmt)).scalars())
+
+    async def claim_ended_free_cabinets(self) -> list[Subscription]:
+        """Подписки клиник, которые уже платные, но всё ещё живут как бесплатный кабинет.
+
+        Признак — статус ``active`` и последнее событие подписки
+        ``solo_free``: после перехода в бесплатный кабинет период никто не
+        открывал (оплата, отметка Skrezo) и доступ не закрывал. Без этой сверки
+        соло-врач, которого менеджер перевёл в клинику, остался бы ``active`` без
+        даты конца периода — с полным доступом бессрочно и бесплатно.
+
+        Соло, когда-то оплативший период, сюда не попадает: у него последнее
+        событие — оплата, и после перевода он живёт по датам своего периода.
+        """
+        latest_reason = (
+            select(SubscriptionEvent.reason)
+            .where(SubscriptionEvent.subscription_id == Subscription.id)
+            .order_by(SubscriptionEvent.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        stmt = (
+            select(Subscription)
+            .where(
+                Subscription.status == SubscriptionStatus.ACTIVE,
+                _paid_clinic(),
+                latest_reason == FREE_CABINET_REASON,
+            )
+            .with_for_update(of=Subscription, skip_locked=True)
+        )
+        return list((await self._session.execute(stmt)).scalars())
+
+    async def mark_free(self, subscription: Subscription) -> None:
+        """Перевести подписку в бесплатный кабинет: ``active`` без срока.
+
+        Даты триала и периода не трогаются: это история, а у бесплатного кабинета
+        срок всё равно не показывается. Отметки предупреждений тоже — джобы сроков
+        бесплатный кабинет не видят.
+        """
+        subscription.status = SubscriptionStatus.ACTIVE
+        await self._session.flush()
+
+    async def restart_trial(
+        self, subscription: Subscription, *, started_at: datetime, ends_at: datetime
+    ) -> None:
+        """Дать подписке обычный триал клиники заново (бывший бесплатный кабинет).
+
+        Отметка «предупредили о конце триала» сбрасывается: у нового триала свой
+        конец, и без сброса предупреждение не пришло бы вовсе.
+        """
+        subscription.status = SubscriptionStatus.TRIAL
+        subscription.trial_started_at = started_at
+        subscription.trial_ends_at = ends_at
+        subscription.trial_warning_sent_at = None
+        await self._session.flush()
+
     async def claim_period_warnings(
         self, now: datetime, until: datetime
     ) -> list[SubscriptionContact]:
@@ -186,6 +299,7 @@ class SubscriptionRepository:
                     Subscription.current_period_end.is_not(None),
                     Subscription.current_period_end > now,
                     Subscription.current_period_end <= until,
+                    _paid_clinic(),
                 )
                 .values(period_warning_sent_at=now)
                 .returning(
@@ -215,6 +329,7 @@ class SubscriptionRepository:
                     Subscription.trial_warning_sent_at.is_(None),
                     Subscription.trial_ends_at > now,
                     Subscription.trial_ends_at <= until,
+                    _paid_clinic(),
                 )
                 .values(trial_warning_sent_at=now)
                 .returning(

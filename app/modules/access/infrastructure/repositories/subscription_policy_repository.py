@@ -9,7 +9,9 @@ from datetime import datetime
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.subscriptions.domain.access import is_free_cabinet
 from app.shared.db.enums import SubscriptionStatus
+from app.shared.db.models.clinic import Clinic
 from app.shared.db.models.permission import Permission
 from app.shared.db.models.subscription import Subscription
 
@@ -26,6 +28,8 @@ class SubscriptionState:
     trial_ends_at: datetime
     #: Конец оплаченного периода; ``None`` — клиника ещё ни разу не платила.
     current_period_end: datetime | None = None
+    #: Бесплатный кабинет (соло-врач): сроков и триал-ограничений нет.
+    free: bool = False
 
 
 class SubscriptionPolicyRepository:
@@ -42,20 +46,30 @@ class SubscriptionPolicyRepository:
         return list(rows)
 
     async def subscription_state(self, clinic_id: uuid.UUID) -> SubscriptionState | None:
-        """Статус подписки и сроки триала/периода; ``None`` — подписки нет."""
+        """Статус подписки, сроки триала/периода и тип клиники; ``None`` — подписки нет.
+
+        Тип клиники берётся тем же запросом: бесплатный ли кабинет, решает он, а
+        не отдельный флаг, — перевод соло → клиника сам возвращает её к оплате.
+        """
         row = (
             await self._session.execute(
                 select(
                     Subscription.status,
                     Subscription.trial_ends_at,
                     Subscription.current_period_end,
-                ).where(Subscription.clinic_id == clinic_id)
+                    Clinic.type,
+                )
+                .join(Clinic, Clinic.id == Subscription.clinic_id)
+                .where(Subscription.clinic_id == clinic_id)
             )
         ).first()
         if row is None:
             return None
         return SubscriptionState(
-            status=row[0], trial_ends_at=row[1], current_period_end=row[2]
+            status=row[0],
+            trial_ends_at=row[1],
+            current_period_end=row[2],
+            free=is_free_cabinet(row[3]),
         )
 
     async def all_permissions(self) -> list[Permission]:

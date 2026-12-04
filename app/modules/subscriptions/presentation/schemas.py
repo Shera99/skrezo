@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from app.modules.subscriptions.application.use_cases.get_subscription import (
     ClinicSubscriptionResult,
@@ -17,17 +17,82 @@ from app.shared.db.models.subscription import Subscription
 
 
 class ClinicSubscriptionResponse(CamelModel):
-    """Подписка клиники: статус, срок действия и остаток дней."""
+    """Подписка клиники: статус, срок действия и остаток дней.
 
+    Бесплатный кабинет частного врача (``free: true``) — ``status: active``,
+    ``isTrial: false``, ``expiresAt: null``: срока и оплаты у него нет, и кабинет с
+    приложением не должны показывать ни дату, ни кнопку «оплатить».
+    """
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "free": False,
+                    "status": "trial",
+                    "isTrial": True,
+                    "trialStartedAt": "2026-07-06T10:00:00+00:00",
+                    "trialEndsAt": "2026-08-05T10:00:00+00:00",
+                    "expiresAt": "2026-08-05T10:00:00+00:00",
+                    "daysLeft": 12,
+                    "expired": False,
+                    "writesBlocked": False,
+                    "cardAttachedAt": None,
+                    "currentPeriodStart": None,
+                    "currentPeriodEnd": None,
+                    "cancelledAt": None,
+                    "seatsUsed": 3,
+                    "seatsLimit": 5,
+                    "balanceTiyin": 250000,
+                    "autopayEnabled": True,
+                },
+                {
+                    "free": True,
+                    "status": "active",
+                    "isTrial": False,
+                    "trialStartedAt": "2026-12-04T10:00:00+00:00",
+                    "trialEndsAt": "2026-12-04T10:00:00+00:00",
+                    "expiresAt": None,
+                    "daysLeft": 0,
+                    "expired": False,
+                    "writesBlocked": False,
+                    "cardAttachedAt": None,
+                    "currentPeriodStart": None,
+                    "currentPeriodEnd": None,
+                    "cancelledAt": None,
+                    "seatsUsed": 0,
+                    "seatsLimit": None,
+                    "balanceTiyin": 0,
+                    "autopayEnabled": True,
+                },
+            ]
+        }
+    )
+
+    free: bool = Field(
+        default=False,
+        description=(
+            "Бесплатный кабинет частного врача (клиника типа `solo`): срока нет, "
+            "оплата не нужна и не принимается. Всегда вместе со `status: active` "
+            "(кроме ручного блока или ухода клиента), `isTrial: false`, "
+            "`expiresAt: null`. Фронту — не показывать срок, баланс и оплату. "
+            "У клиник — `false`"
+        ),
+        examples=[False],
+    )
     status: SubscriptionStatus = Field(
         description=(
-            "`trial` — 30 дней бесплатно; `active` — оплачено; "
+            "`trial` — 30 дней бесплатно; `active` — оплачено (у бесплатного "
+            "кабинета — всегда, срока нет); "
             "`awaiting_card`, `past_due`, `blocked` — доступ закрыт; "
             "`cancelled` — клиент ушёл"
         ),
         examples=["trial"],
     )
-    is_trial: bool = Field(description="Клиника на бесплатном триале", examples=[True])
+    is_trial: bool = Field(
+        description="Клиника на бесплатном триале (у бесплатного кабинета — `false`)",
+        examples=[True],
+    )
     trial_started_at: datetime = Field(examples=["2026-07-06T10:00:00+00:00"])
     trial_ends_at: datetime = Field(examples=["2026-08-05T10:00:00+00:00"])
     expires_at: datetime | None = Field(
@@ -89,8 +154,9 @@ class ClinicSubscriptionResponse(CamelModel):
     def from_view(cls, view: SubscriptionView) -> ClinicSubscriptionResponse:
         s = view.subscription
         return cls(
-            status=s.status,
-            is_trial=s.status is SubscriptionStatus.TRIAL,
+            free=view.free,
+            status=view.status,
+            is_trial=view.status is SubscriptionStatus.TRIAL,
             trial_started_at=s.trial_started_at,
             trial_ends_at=s.trial_ends_at,
             expires_at=view.expires_at,
@@ -98,8 +164,10 @@ class ClinicSubscriptionResponse(CamelModel):
             expired=view.expired,
             writes_blocked=view.writes_blocked,
             card_attached_at=s.card_attached_at,
-            current_period_start=s.current_period_start,
-            current_period_end=s.current_period_end,
+            # У бесплатного кабинета периода нет: даты, оставшиеся от прошлой
+            # оплаты, клиенту не показываем — иначе приложение нарисует срок.
+            current_period_start=None if view.free else s.current_period_start,
+            current_period_end=None if view.free else s.current_period_end,
             cancelled_at=s.cancelled_at,
         )
 
@@ -140,10 +208,20 @@ class AdminSubscriptionResponse(CamelModel):
     writes_blocked: bool = Field(
         description="Клиника в режиме чтения прямо сейчас (считается по датам, не по статусу)"
     )
+    free: bool = Field(
+        default=False,
+        description=(
+            "Бесплатный кабинет частного врача: отметка оплаты ему доступ не меняет, "
+            "закрывает его только блок или уход клиента"
+        ),
+        examples=[False],
+    )
 
     @classmethod
-    def from_subscription(cls, subscription: Subscription) -> AdminSubscriptionResponse:
-        view = build_view(subscription, datetime.now(UTC))
+    def from_subscription(
+        cls, subscription: Subscription, *, free: bool
+    ) -> AdminSubscriptionResponse:
+        view = build_view(subscription, datetime.now(UTC), free=free)
         return cls(
             clinic_id=subscription.clinic_id,
             status=subscription.status,
@@ -151,4 +229,5 @@ class AdminSubscriptionResponse(CamelModel):
             current_period_start=subscription.current_period_start,
             current_period_end=subscription.current_period_end,
             writes_blocked=view.writes_blocked,
+            free=free,
         )

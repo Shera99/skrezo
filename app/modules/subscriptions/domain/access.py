@@ -16,6 +16,16 @@
 Даты обоих сроков — только именованные аргументы: перепутать местами два
 ``datetime`` в вызове слишком легко, а цена ошибки — открытый или закрытый
 доступ не тому.
+
+**Бесплатный кабинет.** Кабинет частного врача (клиника типа ``solo``) Skrezo
+не продаёт: Apple не пропускает приложение, пока одиночному пользователю что-то
+продаётся мимо App Store (правило 3.1.3(c)). Платят только клиники. Поэтому у
+бесплатного кабинета нет ни срока, ни режима чтения по оплате: закрыть его может
+только решение команды Skrezo — ручной блок или уход клиента.
+
+Признак выводится из **типа клиники**, а не хранится рядом с подпиской: перевод
+соло → клиника (его делает менеджер) сам возвращает клинику к оплате, и
+забытый флаг не может оставить платную клинику бесплатной.
 """
 
 from __future__ import annotations
@@ -23,7 +33,18 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 
-from app.shared.db.enums import SubscriptionStatus
+from app.shared.db.enums import ClinicType, SubscriptionStatus
+
+#: Типы клиник с бесплатным кабинетом: Skrezo с них денег не берёт.
+FREE_CLINIC_TYPES: frozenset[ClinicType] = frozenset({ClinicType.SOLO})
+
+#: Статусы, которые открывает только Skrezo: ручной блок и уход клиента.
+#: Деньги их не снимают — ни пополнение с автопродлением, ни оплата подписки:
+#: блок ставят не из-за оплаты, и заплатив, клиника не должна снимать его сама.
+#: Они же — единственное, что закрывает бесплатный кабинет.
+CLOSED_BY_SKREZO: frozenset[SubscriptionStatus] = frozenset(
+    {SubscriptionStatus.BLOCKED, SubscriptionStatus.CANCELLED}
+)
 
 
 class ClinicAccess(enum.StrEnum):
@@ -33,12 +54,18 @@ class ClinicAccess(enum.StrEnum):
     READ_ONLY = "read_only"
 
 
+def is_free_cabinet(clinic_type: ClinicType) -> bool:
+    """Бесплатный ли кабинет у клиники этого типа (сейчас — только соло-врач)."""
+    return clinic_type in FREE_CLINIC_TYPES
+
+
 def clinic_access(
     status: SubscriptionStatus,
     now: datetime,
     *,
     trial_ends_at: datetime | None,
     current_period_end: datetime | None,
+    free: bool,
 ) -> ClinicAccess:
     """Полный доступ или только чтение.
 
@@ -46,10 +73,17 @@ def clinic_access(
     не кончился. Всё остальное (истёкший триал или период, ожидание карты,
     просрочка платежа, ручной блок, уход клиента) — только чтение.
 
+    ``free`` — бесплатный кабинет (см. :func:`is_free_cabinet`): сроков у него
+    нет, и только чтение остаётся лишь по решению Skrezo (блок, уход клиента).
+    Параметр обязательный, без значения по умолчанию: забытый признак тихо
+    закрыл бы бесплатному кабинету запись — ровно то, что ломает выход в App Store.
+
     ``active`` без даты конца периода считается действующим: такую запись
     создаёт только правка руками в БД, а закрывать доступ из-за незаполненного
     поля — худший способ узнать о нём. Ручка активации дату требует всегда.
     """
+    if free:
+        return ClinicAccess.READ_ONLY if status in CLOSED_BY_SKREZO else ClinicAccess.FULL
     if status is SubscriptionStatus.ACTIVE:
         return _access_until(current_period_end, now)
     if status is SubscriptionStatus.TRIAL:
