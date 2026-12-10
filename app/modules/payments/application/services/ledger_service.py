@@ -299,7 +299,7 @@ class LedgerService:
         if not snapshot.autopay_enabled or snapshot.balance_tiyin <= 0:
             return None  # быстрый отсев без блокировки
         clinic = await self._session.get(Clinic, clinic_id)
-        if clinic is not None and is_free_cabinet(clinic.type):
+        if clinic is not None and is_free_cabinet(clinic.type, enabled=settings.solo_free_cabinet):
             # Бесплатный кабинет не продлевается — платить не за что. Деньги,
             # оставшиеся на балансе с платных времён, лежат там; вернуть их может
             # Skrezo. Тишина, а не 409: зовут и из колбэка пополнения.

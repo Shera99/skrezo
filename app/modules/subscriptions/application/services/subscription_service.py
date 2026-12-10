@@ -28,8 +28,12 @@ class SubscriptionService:
     async def create_for_clinic(
         self, clinic_id: uuid.UUID, clinic_type: ClinicType
     ) -> Subscription:
-        """Завести подписку новой клиники: соло — бесплатный кабинет, клиника — триал."""
-        if is_free_cabinet(clinic_type):
+        """Завести подписку новой клиники: бесплатный кабинет или обычный триал.
+
+        Бесплатный — у соло при включённом ``SOLO_FREE_CABINET``, триал — у всех
+        остальных.
+        """
+        if is_free_cabinet(clinic_type, enabled=settings.solo_free_cabinet):
             return await self.create_free(clinic_id)
         return await self.create_trial(clinic_id)
 
@@ -51,19 +55,21 @@ class SubscriptionService:
         return subscription
 
     async def create_free(self, clinic_id: uuid.UUID) -> Subscription:
-        """Бесплатный кабинет: ``active`` без периода, триала нет.
+        """Бесплатный кабинет: ``active`` без периода.
 
-        Колонки триала в таблице обязательные, поэтому триал записывается
-        нулевой длины (начало = конец = момент заведения) — «пробного периода не
-        было». Событие с причиной ``solo_free`` нужно сверке: по нему она узнаёт
-        кабинет, который потом перевели в клинику, и выдаёт ему обычный триал.
+        Даты триала записываются обычные (``trial_days`` от регистрации), хотя
+        бесплатному кабинету срок не показывается: выключат бесплатный кабинет
+        (``SOLO_FREE_CABINET=false``) — соло вернётся к триалу, положенному ему с
+        регистрации, а не получит новый. Событие ``solo_free`` нужно сверке: по
+        нему она узнаёт кабинет, который потом перевели в клинику или вернули к
+        оплате.
         """
         now = datetime.now(UTC)
         subscription = await self._repo.create(
             clinic_id=clinic_id,
             status=SubscriptionStatus.ACTIVE,
             trial_started_at=now,
-            trial_ends_at=now,
+            trial_ends_at=now + timedelta(days=settings.trial_days),
         )
         await self._repo.add_event(
             subscription_id=subscription.id,

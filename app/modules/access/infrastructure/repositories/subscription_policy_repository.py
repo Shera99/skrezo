@@ -9,6 +9,7 @@ from datetime import datetime
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.modules.subscriptions.domain.access import is_free_cabinet
 from app.shared.db.enums import SubscriptionStatus
 from app.shared.db.models.clinic import Clinic
@@ -69,7 +70,7 @@ class SubscriptionPolicyRepository:
             status=row[0],
             trial_ends_at=row[1],
             current_period_end=row[2],
-            free=is_free_cabinet(row[3]),
+            free=is_free_cabinet(row[3], enabled=settings.solo_free_cabinet),
         )
 
     async def all_permissions(self) -> list[Permission]:

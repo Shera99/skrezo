@@ -46,8 +46,8 @@ _PAY_ERRORS: dict[int | str, dict[str, Any]] = {
         "description": (
             "Тариф не настроен или подписку открывает только Skrezo: ручной блок "
             "(`subscription_blocked`) и уход клиента (`subscription_cancelled`) деньгами "
-            "с баланса не снимаются. Бесплатный кабинет частного врача (`free_cabinet`) "
-            "с баланса не платит"
+            "с баланса не снимаются. Бесплатный кабинет частного врача (`free_cabinet`; "
+            "соло при `SOLO_FREE_CABINET=true`) с баланса не платит"
         ),
         "content": {
             "application/json": {

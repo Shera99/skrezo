@@ -26,6 +26,11 @@
 Признак выводится из **типа клиники**, а не хранится рядом с подпиской: перевод
 соло → клиника (его делает менеджер) сам возвращает клинику к оплате, и
 забытый флаг не может оставить платную клинику бесплатной.
+
+Включает бесплатный кабинет переключатель ``SOLO_FREE_CABINET``
+(``settings.solo_free_cabinet``): выключен — соло платит, как клиника. Функции
+здесь его не читают, а принимают аргументом ``enabled``: домен не знает о
+настройках, а тест проверяет оба положения без подмены глобального состояния.
 """
 
 from __future__ import annotations
@@ -35,7 +40,8 @@ from datetime import datetime
 
 from app.shared.db.enums import ClinicType, SubscriptionStatus
 
-#: Типы клиник с бесплатным кабинетом: Skrezo с них денег не берёт.
+#: Типы клиник, которым положен бесплатный кабинет, когда он включён
+#: (``enabled``): Skrezo с них денег не берёт.
 FREE_CLINIC_TYPES: frozenset[ClinicType] = frozenset({ClinicType.SOLO})
 
 #: Статусы, которые открывает только Skrezo: ручной блок и уход клиента.
@@ -54,9 +60,13 @@ class ClinicAccess(enum.StrEnum):
     READ_ONLY = "read_only"
 
 
-def is_free_cabinet(clinic_type: ClinicType) -> bool:
-    """Бесплатный ли кабинет у клиники этого типа (сейчас — только соло-врач)."""
-    return clinic_type in FREE_CLINIC_TYPES
+def is_free_cabinet(clinic_type: ClinicType, *, enabled: bool) -> bool:
+    """Бесплатный ли кабинет у клиники этого типа (сейчас — только соло-врач).
+
+    ``enabled`` — переключатель ``settings.solo_free_cabinet``; обязательный и
+    только именованный: забытый, он тихо сделал бы соло платным или бесплатным.
+    """
+    return enabled and clinic_type in FREE_CLINIC_TYPES
 
 
 def clinic_access(

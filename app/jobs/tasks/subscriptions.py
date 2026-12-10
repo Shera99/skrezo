@@ -44,10 +44,12 @@ from app.modules.subscriptions.infrastructure.repositories.subscription_reposito
 
 
 async def sync_free_cabinets(ctx: dict[str, Any]) -> str:
-    """Свести подписки с бесплатным кабинетом соло-врача после смены типа клиники.
+    """Свести подписки с бесплатным кабинетом соло-врача: тип клиники и переключатель.
 
     Идёт раньше ``expire_trials``: бывший соло, переведённый в клинику, сначала
-    получает свой триал, а уже потом попадает под проверку сроков.
+    получает свой триал, а уже потом попадает под проверку сроков. Запускается и
+    при старте воркера: переключатель ``SOLO_FREE_CABINET`` меняют перезапуском,
+    и соло не должны ждать до часа, пока их статус догонит настройку.
     """
     async with JobRunRecorder("sync_free_cabinets", attempt(ctx)) as run:
         async with session_factory() as session:
@@ -62,6 +64,7 @@ async def sync_free_cabinets(ctx: dict[str, Any]) -> str:
             ).execute()
         summary = (
             f"бесплатных кабинетов: {len(result.made_free)}, "
+            f"вернулись к оплате: {len(result.billing_resumed)}, "
             f"триалов после перевода в клинику: {len(result.trials_started)}"
         )
         run.note(summary)

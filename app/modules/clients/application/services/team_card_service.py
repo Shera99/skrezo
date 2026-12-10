@@ -17,6 +17,7 @@ from collections.abc import Sequence
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.config import settings
 from app.modules.clients.domain.models import ClientCard
 from app.modules.clients.domain.team_messages import (
     card_buttons,
@@ -26,6 +27,7 @@ from app.modules.clients.domain.team_messages import (
 from app.modules.clients.infrastructure.repositories.client_card_repository import (
     ClientCardRepository,
 )
+from app.modules.subscriptions.domain.access import is_free_cabinet
 from app.shared.notifications.notifier import Notifier
 
 logger = structlog.get_logger(__name__)
@@ -39,7 +41,10 @@ class ClientTeamCardService:
     async def notify_registered(self, clinic_id: uuid.UUID) -> None:
         """Карточка «новая регистрация» — клиент сам завёл себе аккаунт."""
         for card in await self._load([clinic_id], event="client_registered"):
-            await self._send(client_registered_text(card), card, event="client_registered")
+            free = is_free_cabinet(card.type, enabled=settings.solo_free_cabinet)
+            await self._send(
+                client_registered_text(card, free=free), card, event="client_registered"
+            )
 
     async def notify_trial_expired(self, clinic_ids: Sequence[uuid.UUID]) -> None:
         """По карточке на каждую клинику, у которой только что кончился триал.

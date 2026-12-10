@@ -7,9 +7,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, Row, func, select, update
+from sqlalchemy import ColumnElement, Row, ScalarSelect, func, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.modules.subscriptions.domain.access import FREE_CLINIC_TYPES, is_free_cabinet
 from app.modules.subscriptions.domain.models import SubscriptionContact
 from app.shared.db.enums import SubscriptionStatus
@@ -25,6 +26,9 @@ from app.shared.db.models.subscription_event import SubscriptionEvent
 FREE_CABINET_REASON = "solo_free"
 #: Причина события «бывший бесплатный кабинет получил обычный триал клиники».
 FREE_CABINET_ENDED_REASON = "solo_to_clinic"
+#: Причина события «бесплатный кабинет выключен (SOLO_FREE_CABINET=false):
+#: соло вернулся к прежним статусу и срокам и снова платит».
+FREE_CABINET_OFF_REASON = "solo_free_off"
 
 #: Статусы, которые ставит сама система по срокам и оплате. У бесплатного
 #: кабинета их быть не должно — сверка переводит его из них в ``active``.
@@ -41,10 +45,24 @@ def _paid_clinic() -> ColumnElement[bool]:
 
     Джобы сроков и оплаты бесплатный кабинет не трогают: без этого условия соло-
     врач с давно кончившимся триалом получил бы ``trial_expired``, карточку
-    «конец триала» в канал команды и сообщение «оплатите».
+    «конец триала» в канал команды и сообщение «оплатите». Бесплатный кабинет
+    выключен (``SOLO_FREE_CABINET=false``) — платят все, условие пустое.
     """
+    if not settings.solo_free_cabinet:
+        return true()
     return Subscription.clinic_id.in_(
         select(Clinic.id).where(Clinic.type.not_in(FREE_CLINIC_TYPES))
+    )
+
+
+def _latest_event(column: Any) -> ScalarSelect[Any]:
+    """Поле последнего события подписки (коррелированный подзапрос по ``Subscription``)."""
+    return (
+        select(column)
+        .where(SubscriptionEvent.subscription_id == Subscription.id)
+        .order_by(SubscriptionEvent.created_at.desc())
+        .limit(1)
+        .scalar_subquery()
     )
 
 
@@ -65,11 +83,13 @@ class SubscriptionRepository:
         return (await self._session.execute(stmt)).scalar_one_or_none()
 
     async def is_free_cabinet(self, clinic_id: uuid.UUID) -> bool:
-        """Бесплатный ли кабинет у клиники (по её типу; клиники нет — ``False``)."""
+        """Бесплатный ли кабинет у клиники (по типу и переключателю; клиники нет — ``False``)."""
         clinic_type = (
             await self._session.execute(select(Clinic.type).where(Clinic.id == clinic_id))
         ).scalar_one_or_none()
-        return clinic_type is not None and is_free_cabinet(clinic_type)
+        return clinic_type is not None and is_free_cabinet(
+            clinic_type, enabled=settings.solo_free_cabinet
+        )
 
     async def seats(self, clinic_id: uuid.UUID) -> tuple[int, int | None]:
         """(занято мест, лимит по тарифу). Лимит ``None`` — соло, мест не считаем.
@@ -238,24 +258,45 @@ class SubscriptionRepository:
 
         Соло, когда-то оплативший период, сюда не попадает: у него последнее
         событие — оплата, и после перевода он живёт по датам своего периода.
+
+        Только клиники **не** соло — при любом положении переключателя: соло при
+        выключенном бесплатном кабинете возвращается к прежним срокам
+        (:meth:`claim_paused_free_cabinets`), а не получает новый триал.
         """
-        latest_reason = (
-            select(SubscriptionEvent.reason)
-            .where(SubscriptionEvent.subscription_id == Subscription.id)
-            .order_by(SubscriptionEvent.created_at.desc())
-            .limit(1)
-            .scalar_subquery()
-        )
         stmt = (
             select(Subscription)
+            .join(Clinic, Clinic.id == Subscription.clinic_id)
             .where(
                 Subscription.status == SubscriptionStatus.ACTIVE,
-                _paid_clinic(),
-                latest_reason == FREE_CABINET_REASON,
+                Clinic.type.not_in(FREE_CLINIC_TYPES),
+                _latest_event(SubscriptionEvent.reason) == FREE_CABINET_REASON,
             )
             .with_for_update(of=Subscription, skip_locked=True)
         )
         return list((await self._session.execute(stmt)).scalars())
+
+    async def claim_paused_free_cabinets(
+        self,
+    ) -> list[tuple[Subscription, SubscriptionStatus | None]]:
+        """Соло, всё ещё живущие бесплатным кабинетом, и их статус до него (под блокировкой).
+
+        Нужны, когда бесплатный кабинет выключен (``SOLO_FREE_CABINET=false``).
+        Признак тот же, что у :meth:`claim_ended_free_cabinets`: ``active`` и
+        последнее событие ``solo_free``. Второе значение пары — ``from_status``
+        этого события: из него сверка возвращает прежний статус. ``None`` — соло
+        заведён сразу бесплатным, статуса до кабинета у него не было.
+        """
+        stmt = (
+            select(Subscription, _latest_event(SubscriptionEvent.from_status))
+            .join(Clinic, Clinic.id == Subscription.clinic_id)
+            .where(
+                Subscription.status == SubscriptionStatus.ACTIVE,
+                Clinic.type.in_(FREE_CLINIC_TYPES),
+                _latest_event(SubscriptionEvent.reason) == FREE_CABINET_REASON,
+            )
+            .with_for_update(of=Subscription, skip_locked=True)
+        )
+        return [(row[0], row[1]) for row in await self._session.execute(stmt)]
 
     async def mark_free(self, subscription: Subscription) -> None:
         """Перевести подписку в бесплатный кабинет: ``active`` без срока.
@@ -265,6 +306,23 @@ class SubscriptionRepository:
         бесплатный кабинет не видят.
         """
         subscription.status = SubscriptionStatus.ACTIVE
+        await self._session.flush()
+
+    async def resume_billing(
+        self,
+        subscription: Subscription,
+        *,
+        status: SubscriptionStatus,
+        trial_ends_at: datetime,
+    ) -> None:
+        """Вернуть бывшему бесплатному кабинету статус сроков и оплаты.
+
+        Даты периода не трогаются: срок, оплаченный до бесплатного кабинета,
+        остаётся своим. Конец триала передаётся явно — сверка чинит им триал
+        нулевой длины у соло, заведённого бесплатным старым кодом.
+        """
+        subscription.status = status
+        subscription.trial_ends_at = trial_ends_at
         await self._session.flush()
 
     async def restart_trial(

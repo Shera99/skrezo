@@ -38,7 +38,7 @@
 | `GET` | `/admin/refs/cities` · `/admin/refs/specializations` | Справочники для админки |
 | `POST` | `/auth/otp/request` | Запросить код (шаг 1); ответ не раскрывает наличие аккаунта |
 | `POST` | `/auth/otp/verify` | Подтвердить код (шаг 2) → вход или `registrationToken` |
-| `POST` | `/auth/solo/register` | Соло: анкета (имя, профессия, город) → аккаунт + **бесплатный кабинет** (без триала и срока) + вход |
+| `POST` | `/auth/solo/register` | Соло: анкета (имя, профессия, город) → аккаунт + триал 30 дней (при `SOLO_FREE_CABINET=true` — **бесплатный кабинет** без триала и срока) + вход |
 | `POST` | `/auth/login` | Вход **команды Skrezo** по телефону + паролю (остальным — 401) |
 | `PATCH` | `/auth/me` | Своё имя и язык интерфейса (телефон — через `staff`) |
 | `POST` | `/onboarding/complete` | Мастер настройки пройден: ставит аккаунту `onboarded=true` (тело не нужно, идемпотентно); возвращает `AccountOut` |
@@ -90,7 +90,8 @@
 > **Вход по OTP.** Владелец, менеджер, работник и соло-врач: `otp/request` →
 > `otp/verify` → вход. Номер без аккаунта получает `registrationToken` →
 > `solo/register` (имя + профессия + город) → соло-аккаунт, клиника `solo`,
-> бесплатный кабинет без триала и срока, сразу вход. Номер **команды Skrezo** по коду не логинится
+> триал 30 дней (при `SOLO_FREE_CABINET=true` — бесплатный кабинет без триала и
+> срока), сразу вход. Номер **команды Skrezo** по коду не логинится
 > (`409 use_password_login`) — админка только по паролю, иначе перехваченная SMS
 > открывала бы доступ ко всем клиникам платформы. Каналы не настроены — код
 > уходит в лог, при `OTP_EXPOSE_CODE=true` (dev) возвращается в `devCode`.
@@ -233,15 +234,15 @@
 | `GET` | `/admin/dashboard/summary` | Метрики за период (`from`/`to`): active/trial/риски/конверсия/отмены |
 | `GET` | `/admin/dashboard/trends?months=6` | Ряды по месяцам: MRR (0), активные (solo/clinic), заявки→клиенты, срез solo/clinic |
 | `POST` | `/admin/clients/{id}/subscription/activate` | Отметить оплату: доступ до даты (`paidUntil`) |
-| `GET` | `/clinic/subscription/price?months=` | Цена подписки по тарифу за N месяцев (`billing.view`); `available` — подключена ли онлайн-оплата; бесплатный кабинет соло — 409 `free_cabinet` |
+| `GET` | `/clinic/subscription/price?months=` | Цена подписки по тарифу за N месяцев (`billing.view`); `available` — подключена ли онлайн-оплата; бесплатный кабинет соло (`SOLO_FREE_CABINET=true`) — 409 `free_cabinet` |
 | `GET` | `/clinic/subscription/packages` | Тариф клиники и варианты перехода (`billing.view`): пакеты с отметкой текущего, у каждого `available` и `changeCostTiyin` (доплата сейчас), `canChange`/`changeBlockedReason`, `seatsUsed`/`seatsLimit`, спецплан `customPlan`, открытая заявка `openRequest`; у соло — `monthlyTiyin: 0` и `changeBlockedReason: solo` (кабинет бесплатный, тариф соло не нужен); тариф клиники не заведён — 409 `tariff_not_configured` |
 | `PUT` | `/clinic/subscription/package` | Перейти на другой публичный пакет `{upTo}` (`billing.manage`): дороже — сразу, с доплатой за остаток оплаченного периода с баланса (402 `insufficient_balance` с суммами), дешевле — сразу без возврата, если сотрудники помещаются (409 `seats_in_use`); спецплан — 409 `custom_plan_active`; новая цена — со следующей оплаты |
 | `POST` | `/clinic/subscription/plan-request` | Заявка «нужно больше мест» `{seats, comment}`: команде Skrezo в чат и в очередь админки; открытая заявка одна, повтор обновляет её |
-| `POST` | `/clinic/subscription/payments` | Начать оплату через FreedomPay: `{months}` — подписка, `{amountTiyin}` — пополнение баланса; платёж `pending` + `redirectUrl` (`billing.manage`); 409 `payments_not_configured` / `tariff_not_configured` / `free_cabinet` (соло не платит ни за подписку, ни пополнением), 422 `topup_too_small`, 502 `payment_init_failed` |
+| `POST` | `/clinic/subscription/payments` | Начать оплату через FreedomPay: `{months}` — подписка, `{amountTiyin}` — пополнение баланса; платёж `pending` + `redirectUrl` (`billing.manage`); 409 `payments_not_configured` / `tariff_not_configured` / `free_cabinet` (бесплатный кабинет соло: не платит ни за подписку, ни пополнением), 422 `topup_too_small`, 502 `payment_init_failed` |
 | `GET` | `/clinic/subscription/payments` | Платежи клиники за подписку |
 | `GET` | `/clinic/subscription/payments/{id}` | Состояние платежа — опрашивать после возврата со страницы оплаты |
 | `GET` | `/clinic/ledger?page` | Баланс, автопродление и выписка операций клиники (`billing.view`) |
-| `POST` | `/clinic/subscription/pay-from-balance` | Оплатить N месяцев с баланса (`billing.manage`); 402 `insufficient_balance` с недостачей; соло — 409 `free_cabinet` |
+| `POST` | `/clinic/subscription/pay-from-balance` | Оплатить N месяцев с баланса (`billing.manage`); 402 `insufficient_balance` с недостачей; бесплатный кабинет соло — 409 `free_cabinet` |
 | `PATCH` | `/clinic/subscription/autopay` | Включить/выключить автопродление с баланса |
 | `GET` | `/admin/clients/{id}/ledger` | Skrezo: баланс и выписка клиента |
 | `POST` | `/admin/clients/{id}/ledger/entries` | Skrezo: `credit` — перевод на счёт (продлит ждущую подписку), `debit` — корректировка |
@@ -671,9 +672,11 @@ draft → scheduled → confirmed → arrived → in_progress → completed
 | `GET` | `/clinic/dashboard` | Сводка дня: приёмы по статусам, выручка за сегодня, общий долг |
 | `GET` | `/clinic/audit` | Журнал действий сотрудников (право `audit.view`, фильтры `actor`/`from`/`to`) |
 
-> **Кабинет частного врача бесплатный** (клиника типа `solo`). Apple не
-> пропускает приложение, пока одиночному пользователю что-то продаётся мимо App
-> Store (правило 3.1.3(c)), поэтому платят только клиники. Ответ подписки соло:
+> **Бесплатный кабинет частного врача** (клиника типа `solo`) включает
+> переключатель **`SOLO_FREE_CABINET`** в `.env` (по умолчанию `false`). Причина —
+> правило App Store 3.1.3(c): одиночному пользователю нельзя продавать мимо App
+> Store. Выключен — соло живёт как клиника: триал 30 дней, оплата, режим чтения,
+> `free: false`. Ниже — как устроен включённый. Ответ подписки соло:
 > `free: true`, `status: active`, `isTrial: false`, `expiresAt: null`,
 > `daysLeft: 0`, `writesBlocked: false`, `currentPeriodStart/End: null` — кабинету
 > и приложению не показывать ни срок, ни баланс, ни оплату. У клиник `free: false`.
@@ -683,8 +686,9 @@ draft → scheduled → confirmed → arrived → in_progress → completed
 >   бесплатный кабинет не урезанный «вечный триал». Закрыть соло может только
 >   решение Skrezo: ручной блок (`status: blocked`, `writesBlocked: true`) или
 >   уход клиента.
-> * Признак выводится из **типа клиники**, а не хранится флагом: сменил тип —
->   сменились правила, сразу (кеш состояния — до 30 с).
+> * Признак выводится из **типа клиники** и переключателя, а не хранится флагом
+>   в БД: сменил тип или переключатель (с перезапуском API) — сменились правила,
+>   сразу (кеш состояния — до 30 с).
 > * Цена, оплата, пополнение и оплата с баланса для соло — 409 `free_cabinet`;
 >   ночное автопродление и предупреждения «триал/период кончается», «не хватает
 >   на балансе» соло не трогают. Деньги, внесённые командой на баланс соло,
@@ -695,7 +699,16 @@ draft → scheduled → confirmed → arrived → in_progress → completed
 >   оплата. Соло, у которого был отмеченный Skrezo или оплаченный период, живёт
 >   после перевода по датам этого периода. Обратный перевод (клиника → соло)
 >   сразу даёт бесплатный кабинет, а сверка ставит подписке `active` (событие
->   `solo_free`).
+>   `solo_free`). Перевод соло → клиника при выключенном переключателе — так же.
+> * **Включение и выключение.** Смена `SOLO_FREE_CABINET` — правка `.env` и
+>   перезапуск API и воркера; сверка `sync_free_cabinets` идёт при старте воркера
+>   (и ежечасно). Включили — соло в `trial`/`trial_expired`/`awaiting_card`/
+>   `past_due` → `active` (событие `solo_free` с прежним статусом). Выключили —
+>   соло возвращается к **прежним** статусу и срокам из этого события (событие
+>   `solo_free_off`), даты не меняются: истёкший за это время триал закроет
+>   `expire_trials`, и соло перейдёт в режим чтения до оплаты. Соло, заведённый
+>   бесплатным, получает `trial` со сроком 30 дней **от регистрации**. Нового
+>   триала выключение не даёт.
 > * Уже созданные соло переведены миграцией `0077_solo_free_cabinet`: статусы
 >   `trial`/`trial_expired`/`awaiting_card`/`past_due` → `active` (даты не
 >   тронуты, прежний статус — в `subscription_event`).
@@ -1327,7 +1340,7 @@ WhatsApp → воркер → контекст (промпт + карточка 
 > **Оплата подписки через FreedomPay (платёжная страница).** Провайдер даёт
 > автосписание только через 2–3 месяца, поэтому оплата — явное действие
 > владельца: `GET /clinic/subscription/price` показывает цену по тарифу (клиника —
-> пакет по местам: лимит по тарифу либо занятые места; соло — 409 `free_cabinet`), `POST
+> пакет по местам: лимит по тарифу либо занятые места; бесплатный кабинет соло — 409 `free_cabinet`), `POST
 > /clinic/subscription/payments {months}` создаёт платёж и через
 > `init_payment.php` (form-data, подпись MD5 «скрипт;значения по алфавиту;
 > секрет», ответ XML с подписью, которую мы сверяем) получает `redirectUrl` —
@@ -1848,8 +1861,8 @@ TanStack Query и перечитывает REST, поэтому потерянн
 | `GET` | `/admin/clinic-applications/{id}` | Карточка заявки (имя, телефон и `phoneVerified`, компания, город, размер, `source`, `comment`, `convertedClinicId` — клиника, заведённая по заявке, кто рассмотрел) |
 | `PATCH` | `/admin/clinic-applications/{id}/status` | Статус: `pending` \| `reviewed` \| `rejected` (пишется в аудит). Возврат лида в `pending`, когда по номеру уже есть другой открытый лид, — `409 open_lead_exists` с `openApplicationId` |
 
-> **Триал-функции.** Клиника (не соло: бесплатный кабинет частного врача под
-> ограничения триала не попадает) на 30-дневном триале использует только права с
+> **Триал-функции.** Клиника (и соло, если бесплатный кабинет выключен; бесплатный
+> кабинет частного врача под ограничения триала не попадает) на 30-дневном триале использует только права с
 > `permission.in_trial = true`. По умолчанию доступно всё — админ выключает
 > ненужное из `/admin/trial-features`; ограничение (`403 trial_restricted`)
 > применяется сразу и покрывает все контуры (`require_permission` и

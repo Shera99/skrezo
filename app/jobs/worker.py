@@ -135,7 +135,7 @@ class WorkerSettings:
         # две задачи не начинали разом одну и ту же таблицу.
         # Сверка бесплатных кабинетов — раньше сроков: бывший соло, переведённый
         # в клинику, сначала получает свой триал и только потом проверяется.
-        cron(sync_free_cabinets, minute=3),
+        cron(sync_free_cabinets, minute=3, run_at_startup=True),
         cron(expire_trials, minute=5),
         cron(expire_paid_periods, minute=10),
         # Автопродление подписок с баланса клиники — ДО предупреждений (03:12 UTC =

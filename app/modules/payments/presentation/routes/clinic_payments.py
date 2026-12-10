@@ -38,7 +38,8 @@ _START_ERRORS: dict[int | str, dict[str, Any]] = {
             "Skrezo: ручной блок (`subscription_blocked`) и уход клиента "
             "(`subscription_cancelled`) оплатой подписки не снимаются. Пополнение баланса "
             "при этом доступно — деньги лягут на баланс. Бесплатный кабинет частного "
-            "врача (`free_cabinet`) не платит вовсе: ни цены, ни оплаты, ни пополнения"
+            "врача (`free_cabinet`; соло при `SOLO_FREE_CABINET=true`) не платит вовсе: "
+            "ни цены, ни оплаты, ни пополнения"
         ),
         "content": {
             "application/json": {
@@ -105,8 +106,8 @@ async def subscription_price(
 ) -> PriceQuoteOut:
     """Клиника — пакет по числу мест (лимит по тарифу или занятые места, если он
     не задан). `available=false` — реквизиты провайдера ещё не заданы, оплата пока
-    по счёту через Skrezo. Бесплатный кабинет частного врача цены не имеет —
-    409 `free_cabinet`."""
+    по счёту через Skrezo. Бесплатный кабинет частного врача (соло при
+    `SOLO_FREE_CABINET=true`) цены не имеет — 409 `free_cabinet`."""
     quote = await use_case.quote(_clinic(context), months)
     return PriceQuoteOut(
         monthly_tiyin=quote.monthly_tiyin,

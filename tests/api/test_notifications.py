@@ -28,6 +28,7 @@ import httpx
 import pytest
 from httpx import AsyncClient
 
+from app.core.config import settings
 from app.core.jobs import JobQueue
 from app.main import app
 from app.modules.clients.domain.models import ClientCard
@@ -821,7 +822,9 @@ def test_registered_card_shows_free_cabinet_for_solo() -> None:
     «Пробный период до …» у соло звал бы команду продавать то, что одиночному
     врачу продавать нельзя (App Store, правило 3.1.3(c)).
     """
-    text = _plain(client_registered_text(_card(type=ClinicType.SOLO, name="Иван Иванов")))
+    text = _plain(
+        client_registered_text(_card(type=ClinicType.SOLO, name="Иван Иванов"), free=True)
+    )
 
     assert "Новая регистрация: соло-врач" in text
     assert "Соло-врач: Иван Иванов" in text
@@ -833,17 +836,34 @@ def test_registered_card_shows_free_cabinet_for_solo() -> None:
 
 def test_registered_card_shows_trial_end_for_clinic() -> None:
     """Карточка регистрации клиники: до какого числа у неё триал."""
-    text = _plain(client_registered_text(_card()))
+    text = _plain(client_registered_text(_card(), free=False))
 
     assert "Новая регистрация: клиника" in text
     assert "Пробный период: до 11.10.2026" in text
     assert "Бесплатный кабинет" not in text
 
 
+def test_registered_card_shows_trial_end_for_paying_solo() -> None:
+    """Бесплатный кабинет выключен (``SOLO_FREE_CABINET=false``): у соло — срок триала."""
+    text = _plain(client_registered_text(_card(type=ClinicType.SOLO), free=False))
+
+    assert "Новая регистрация: соло-врач" in text
+    assert "Пробный период: до 11.10.2026" in text
+    assert "Бесплатный кабинет" not in text
+
+
+@pytest.mark.parametrize("free_cabinet", [True, False], ids=["free", "paid"])
 async def test_solo_registration_sends_card_to_team_chat(
-    public_client: AsyncClient, _resources: Resources
+    public_client: AsyncClient,
+    _resources: Resources,
+    monkeypatch: pytest.MonkeyPatch,
+    free_cabinet: bool,
 ) -> None:
-    """Соло-врач зарегистрировался сам — команде карточка с именем, городом и кнопками."""
+    """Соло-врач зарегистрировался сам — команде карточка с именем, городом и кнопками.
+
+    Бесплатный кабинет включён — пометка «бесплатный кабинет», выключен — срок триала.
+    """
+    monkeypatch.setattr(settings, "solo_free_cabinet", free_cabinet)
     phones, chat = _Recorder(), _ChatRecorder()
     _override_notifier(phones, chat)
     phone = _phone()
@@ -873,7 +893,11 @@ async def test_solo_registration_sends_card_to_team_chat(
     assert "Соло-врач: Соло Регистрации" in plain
     assert f"Специализация: {spec['name']}" in plain
     assert f"Адрес: {city['name']}" in plain
-    assert "Бесплатный кабинет частного врача" in plain
-    assert "Пробный период" not in plain
+    if free_cabinet:
+        assert "Бесплатный кабинет частного врача" in plain
+        assert "Пробный период" not in plain
+    else:
+        assert "Пробный период: до" in plain
+        assert "Бесплатный кабинет" not in plain
     assert chat.html == [True]
     assert chat.buttons[0][0][1].startswith("https://wa.me/99670094")

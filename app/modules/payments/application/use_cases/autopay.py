@@ -22,6 +22,7 @@ import structlog
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.modules.payments.application.services.ledger_service import LedgerService, subscription_due
 from app.modules.payments.application.services.pricing import SubscriptionPricing
@@ -78,6 +79,10 @@ class AutopaySubscriptionsUseCase:
     async def execute(self, now: datetime | None = None) -> AutopayReport:
         now = now or datetime.now(UTC)
         report = AutopayReport()
+        # Бесплатный кабинет (соло при включённом SOLO_FREE_CABINET) не
+        # продлевается и не получает «не хватает на балансе»: его ``active`` без
+        # срока иначе выглядел бы как «пора продлевать» каждую ночь.
+        paid_only = [Clinic.type.not_in(FREE_CLINIC_TYPES)] if settings.solo_free_cabinet else []
         rows = (
             await self._session.execute(
                 select(Subscription, ClinicWallet, Clinic)
@@ -85,10 +90,7 @@ class AutopaySubscriptionsUseCase:
                 .join(Clinic, Clinic.id == Subscription.clinic_id)
                 .where(
                     Subscription.status.in_(_RENEWABLE),
-                    # Бесплатный кабинет не продлевается и не получает «не хватает
-                    # на балансе»: его ``active`` без срока иначе выглядел бы как
-                    # «пора продлевать» каждую ночь.
-                    Clinic.type.not_in(FREE_CLINIC_TYPES),
+                    *paid_only,
                     # Триал — только с деньгами на балансе: без них списывать
                     # нечего, а о конце триала предупреждает своё задание.
                     or_(

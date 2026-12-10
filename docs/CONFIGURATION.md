@@ -92,3 +92,4 @@
 | `UPLOAD_MAX_BYTES` | потолок размера загрузки | `20971520` (20 МБ) |
 | `UPLOAD_CT_MAX_BYTES` | свой потолок для КТ (DICOM или ZIP исследования); ⚠️ вместе с ним — `client_max_body_size` в nginx | `1073741824` (1 ГиБ) |
 | `TRIAL_DAYS` / `CARD_ATTACH_DEADLINE_DAYS` | правила триала | `30` / `7` |
+| `SOLO_FREE_CABINET` | бесплатный кабинет соло-врача: `true` — соло не платит (`free: true` в подписке), `false` — платит, как клиника; после смены перезапустить API и воркер — сверка `sync_free_cabinets` при старте воркера переводит соло туда и обратно (см. [OPERATIONS](OPERATIONS.md)) | `false` |

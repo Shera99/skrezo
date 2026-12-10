@@ -19,9 +19,10 @@ from app.shared.db.models.subscription import Subscription
 class ClinicSubscriptionResponse(CamelModel):
     """Подписка клиники: статус, срок действия и остаток дней.
 
-    Бесплатный кабинет частного врача (``free: true``) — ``status: active``,
-    ``isTrial: false``, ``expiresAt: null``: срока и оплаты у него нет, и кабинет с
-    приложением не должны показывать ни дату, ни кнопку «оплатить».
+    Бесплатный кабинет частного врача (``free: true``; соло при включённом
+    ``SOLO_FREE_CABINET``) — ``status: active``, ``isTrial: false``,
+    ``expiresAt: null``: срока и оплаты у него нет, и кабинет с приложением не
+    должны показывать ни дату, ни кнопку «оплатить».
     """
 
     model_config = ConfigDict(
@@ -72,11 +73,12 @@ class ClinicSubscriptionResponse(CamelModel):
     free: bool = Field(
         default=False,
         description=(
-            "Бесплатный кабинет частного врача (клиника типа `solo`): срока нет, "
-            "оплата не нужна и не принимается. Всегда вместе со `status: active` "
-            "(кроме ручного блока или ухода клиента), `isTrial: false`, "
-            "`expiresAt: null`. Фронту — не показывать срок, баланс и оплату. "
-            "У клиник — `false`"
+            "Бесплатный кабинет частного врача (клиника типа `solo`, когда на сервере "
+            "включён `SOLO_FREE_CABINET`): срока нет, оплата не нужна и не принимается. "
+            "Всегда вместе со `status: active` (кроме ручного блока или ухода клиента), "
+            "`isTrial: false`, `expiresAt: null`. Фронту — не показывать срок, баланс "
+            "и оплату. У клиник и у соло при выключенном переключателе — `false`: "
+            "триал, срок и оплата как обычно"
         ),
         examples=[False],
     )
@@ -211,8 +213,9 @@ class AdminSubscriptionResponse(CamelModel):
     free: bool = Field(
         default=False,
         description=(
-            "Бесплатный кабинет частного врача: отметка оплаты ему доступ не меняет, "
-            "закрывает его только блок или уход клиента"
+            "Бесплатный кабинет частного врача (соло при `SOLO_FREE_CABINET=true`): "
+            "отметка оплаты ему доступ не меняет, закрывает его только блок или уход "
+            "клиента"
         ),
         examples=[False],
     )

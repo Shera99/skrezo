@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import ConflictError, NotFoundError, ValidationAppError
 from app.modules.payments.domain.periods import MAX_MONTHS, MIN_MONTHS
 from app.modules.payments.infrastructure.repositories.plan_repository import PlanRepository
@@ -78,7 +79,7 @@ def ensure_paid_cabinet(clinic_type: ClinicType) -> None:
     врачу мимо App Store ничего не продаём (Apple, правило 3.1.3(c)), и отказ
     должен прийти раньше, чем человек увидит страницу оплаты.
     """
-    if is_free_cabinet(clinic_type):
+    if is_free_cabinet(clinic_type, enabled=settings.solo_free_cabinet):
         raise ConflictError(
             "Кабинет частного врача бесплатный — оплачивать ничего не нужно",
             code="free_cabinet",
@@ -118,7 +119,7 @@ class SubscriptionPricing:
         clinic = await self._session.get(Clinic, clinic_id)
         if clinic is None:
             raise NotFoundError("Клиника не найдена", code="clinic_not_found")
-        if is_free_cabinet(clinic.type):
+        if is_free_cabinet(clinic.type, enabled=settings.solo_free_cabinet):
             # Тариф соло для бесплатного кабинета не нужен: цены нет вовсе, и
             # незаведённый тариф не должен давать 409 на экране «Подписка».
             return TariffCard(
